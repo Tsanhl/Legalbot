@@ -57,6 +57,15 @@ def test_create_is_idempotent_and_owned(tmp_path):
     assert ds.versions(did)[0]["label"] == "AI draft"
 
 
+def test_draft_titled_by_question_without_background_note(tmp_path):
+    cs, ds, sid, m = _setup(tmp_path)
+    m = {**m, "id": "m-bg", "content": "*Parts marked [background] come from general legal knowledge, not from my sources.*"
+                                       "\n\n**Partly.** After 30 days the shop may repair first [S1]."}
+    st = ds.state(ds.create_from_message(m, "u1", "Can the shop insist on a repair?"))
+    assert st["title"] == "Can the shop insist on a repair?"
+    assert [b["text"] for b in st["blocks"]] == ["**Partly.** After 30 days the shop may repair first [S1]."]
+
+
 def test_edit_revisions_and_conflict(tmp_path):
     _, ds, _, m = _setup(tmp_path)
     did = ds.create_from_message(m, "u1")

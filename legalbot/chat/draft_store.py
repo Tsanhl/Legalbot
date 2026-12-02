@@ -48,6 +48,10 @@ _WORD = re.compile(r"\b[\w’'-]+\b")
 _TRAILER = re.compile(r"^\**\s*(?:Gaps in the knowledge base|Web sources|Accuracy check)", re.I)
 
 
+# a short block that only explains the [background] tag, e.g. "Parts marked [background] come from general knowledge."
+BACKGROUND_NOTE = re.compile(r"^\W*[^\n]{0,80}\b(?:marked|tagged|labell?ed)\s+\[background\][^\n]{0,160}$", re.I)
+
+
 def kind_of(text: str) -> str:
     t = text.lstrip()
     if t.startswith("#"):
@@ -135,17 +139,20 @@ class DraftStore:
             self._db.commit()
 
     # ---- create / read -------------------------------------------------------
-    def create_from_message(self, message: dict, user_id: str) -> str:
-        """Open an assistant answer as a draft (one draft per answer per user; opening again returns the same one)."""
+    def create_from_message(self, message: dict, user_id: str, question: str = "") -> str:
+        """Open an assistant answer as a draft (one draft per answer per user; opening again returns the same one).
+        The draft is titled after the question; the note explaining [background] tags is left out (the draft is the
+        student's own text, and the tags are hidden on screen anyway)."""
         row = self._db.execute("SELECT id FROM drafts WHERE message_id=? AND user_id=?",
                                (message["id"], user_id)).fetchone()
         if row:
             return row["id"]
         meta = message.get("meta") or {}
         validation = meta.get("validation") or {}
-        texts = split_blocks(message.get("content") or "") or [""]
-        first = next((t for t in texts if kind_of(t) == "heading"), texts[0])
-        title = re.sub(r"[*_`]+|\[(?:S|W)\d+\]", "", re.sub(r"^#+\s*", "", first.split("\n")[0])).strip()[:80] or "Draft"
+        texts = [t for t in split_blocks(message.get("content") or "") if not BACKGROUND_NOTE.search(t)] or [""]
+        first = question or next((t for t in texts if kind_of(t) == "heading"), texts[0])
+        title = re.sub(r"[*_`]+|\[(?:S|W)\d+\]", "", re.sub(r"^#+\s*", "", first.strip().split("\n")[0])).strip()
+        title = (title[:77] + "…" if len(title) > 80 else title) or "Draft"
         did, now = uuid.uuid4().hex[:12], time.time()
         with self._lock:
             self._db.execute("INSERT INTO drafts (id, session_id, message_id, user_id, title, intent, word_limit, "

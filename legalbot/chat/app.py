@@ -303,7 +303,7 @@ def create_draft(body: DraftIn, request: Request):
     m = store.get_message(body.message_id)
     if not m or m["role"] != "assistant" or not store.owns(m["session_id"], uid):
         raise HTTPException(404)
-    return drafts.state(drafts.create_from_message(m, uid))
+    return drafts.state(drafts.create_from_message(m, uid, reviser.question(m["session_id"], m["id"])))
 
 
 @app.get("/api/drafts/{did}/markdown")

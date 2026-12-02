@@ -8,7 +8,9 @@ const state = { ws: null, sessionId: null, busy: false, current: null, answers: 
 // ---------------------------------------------------------------- markdown
 // The bot tags general-knowledge sentences "[background]" for the accuracy checks; readers don't need to see it
 // (the notice line at the top of the answer already says when it goes beyond the knowledge base).
-const clean = (t) => (t || "").replace(/^([ \t]*(?:[-*>]|\d+\.)?[ \t]*)\[background\][ \t]*/gim, "$1").replace(/[ \t]*\[background\]/gi, "");
+const clean = (t) => (t || "")
+  .replace(/^[^\n]{0,80}\b(?:marked|tagged|labell?ed)\s+\[background\][^\n]*\n?/gim, "")   // the note explaining the tag
+  .replace(/^([ \t]*(?:[-*>]|\d+\.)?[ \t]*)\[background\][ \t]*/gim, "$1").replace(/[ \t]*\[background\]/gi, "");
 function md(text) {
   let html;
   text = clean(text);
@@ -568,6 +570,8 @@ function mergeSources(list) {
 }
 // word-level diff (LCS); paragraphs are short, so the quadratic table is fine; very long ones fall back to old/new
 function wordDiff(a, b) {
+  const plain = (s) => clean(s).replace(/\*\*|__/g, "");   // compare what the reader sees, not markdown markers
+  a = plain(a); b = plain(b);
   const A = a.match(/\s+|[^\s]+/g) || [], B = b.match(/\s+|[^\s]+/g) || [];
   if (A.length * B.length > 400000) return `<del>${esc(a)}</del><ins>${esc(b)}</ins>`;
   const n = A.length, m = B.length, L = Array.from({ length: n + 1 }, () => new Uint16Array(m + 1));
