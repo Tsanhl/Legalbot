@@ -22,13 +22,14 @@ const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<
 function connect() {
   const ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws?uid=${UID}`);
   state.ws = ws;
-  ws.onopen = () => $("#conn").classList.add("on");
+  ws.onopen = () => { $("#conn").classList.add("on"); if (draft.id) wsSend({ type: "draft_open", draft_id: draft.id }); };
   ws.onclose = () => { $("#conn").classList.remove("on"); setBusy(false); setTimeout(connect, 1500); };
   ws.onmessage = (e) => onEvent(JSON.parse(e.data));
 }
 setInterval(() => state.ws?.readyState === 1 && state.ws.send(JSON.stringify({ type: "ping" })), 25000);
 
 function onEvent(ev) {
+  if (ev.draft_id !== undefined || ev.type?.startsWith?.("draft_")) return onDraftEvent(ev);
   const a = state.current;
   switch (ev.type) {
     case "session":
@@ -114,6 +115,7 @@ function renderMeta(a) {
   if (a.fallback) chips.push(`<span class="badge warn">fallback: ${esc(a.fallback)}</span>`);
   if (v) chips.push(`<span class="badge ${v === "n/a" ? "na" : v}" title="${esc(JSON.stringify(a.validation))}">grounding ${esc(v)}</span>`);
   if (a.sources?.length) chips.push(`<button data-act="sources" title="Show sources and debug">Sources (${a.sources.length})</button>`);
+  if (a.message_id && !a.fallback) chips.push(`<button data-act="draft" title="Open this answer as a draft you can edit (and later finish with the model)">${a.draft_id ? "✎ Open draft" : "✎ Edit together"}</button>`);
   if (a.message_id) chips.push(`<button data-act="up" title="Good answer">👍</button><button data-act="down" title="Bad answer">👎</button><button data-act="issue" title="File a debug issue">⚑ report</button>`);
   a.metaEl.innerHTML = chips.join("");
   a.metaEl.querySelectorAll("button").forEach((b) => (b.onclick = () => act(a, b.dataset.act, b)));
@@ -122,6 +124,7 @@ function renderMeta(a) {
 async function act(a, kind, btn) {
   if (kind === "issue") return openIssue(a);
   if (kind === "sources") { select(a); switchTab("sources"); return openDrawer("right"); }
+  if (kind === "draft") return openDraft(a);
   fbFor = { a, rating: kind === "up" ? 1 : -1, btn };
   $("#fb-title").textContent = kind === "up" ? "👍 What was good?" : "👎 What was wrong?";
   $("#fb-comment").value = "";
@@ -159,7 +162,7 @@ function renderSources(a) {
 
 document.addEventListener("click", (e) => {
   const c = e.target.closest(".cite"); if (!c) return;
-  const m = c.closest(".msg"); const a = Object.values(state.answers).find((x) => x.el === m) || state.current;
+  const m = c.closest(".msg"); const a = Object.values(state.answers).find((x) => x.el === m) || (draft.id && draft.a) || state.current;
   if (a) select(a);
   switchTab("sources"); openDrawer("right");
   const el = document.getElementById("src-" + c.dataset.label);
@@ -240,11 +243,12 @@ async function loadSessions() {
 }
 async function openSession(id) {
   state.sessionId = id; clearChat(); openDrawer(null);
-  const msgs = await api(`/api/sessions/${id}`);
+  closeDraft();
+  const [msgs, drafts] = await Promise.all([api(`/api/sessions/${id}`), api(`/api/sessions/${id}/drafts`).catch(() => ({}))]);
   for (const m of msgs) {
     const a = addMsg(m.role, m.content);
     if (m.role === "assistant") {
-      Object.assign(a, { support: m.meta.support || {}, mode: m.meta.mode, message_id: m.id, trace_id: m.meta.trace_id, validation: m.meta.validation, fallback: m.meta.fallback, confidence: m.meta.confidence, meta: { intent: m.meta.intent, topics: [] }, sources: m.meta.sources });
+      Object.assign(a, { draft_id: drafts[m.id], support: m.meta.support || {}, mode: m.meta.mode, message_id: m.id, trace_id: m.meta.trace_id, validation: m.meta.validation, fallback: m.meta.fallback, confidence: m.meta.confidence, meta: { intent: m.meta.intent, topics: [] }, sources: m.meta.sources });
       state.answers["m" + m.id] = a;
       renderMeta(a); a.el.onclick = (e) => { if (!e.target.closest("button")) select(a); };
     }
@@ -257,7 +261,7 @@ async function delSession(id) {
   if (id === state.sessionId) newChat();
   loadSessions();
 }
-function newChat() { state.sessionId = null; clearChat(); openDrawer(null); $("#tab-sources").innerHTML = ""; $("#tab-debug").innerHTML = ""; loadSessions(); }
+function newChat() { closeDraft(); state.sessionId = null; clearChat(); openDrawer(null); $("#tab-sources").innerHTML = ""; $("#tab-debug").innerHTML = ""; loadSessions(); }
 
 async function refreshStatus() {
   const s = await api("/api/status"); state.status = s;
@@ -267,7 +271,7 @@ async function refreshStatus() {
   }
   $("#topics").innerHTML = s.topics.map((t) => `<li><span>${esc(t.name)}</span><span class="date" title="last indexed ${esc(t.last_indexed)}">upd ${esc(t.last_updated || "–")}</span></li>`).join("") || `<li class="muted">No topics yet</li>`;
   const ix = s.index;
-  $("#kb-meta").innerHTML = ix ? `${ix.sections} sections · ${ix.chunks} chunks${ix.vector ? "" : " · vector off"}<br>Review queue: ${s.review_queue}` : "Index not built yet";
+  $("#kb-meta").innerHTML = ix ? `${ix.sections} sections · ${ix.chunks} chunks${ix.vector ? "" : " · vector off"}<br>Open: ${s.open_items.knowledge_gaps} knowledge gaps · ${s.open_items.user_feedback} feedback` : "Index not built yet";
   const topicSel = $("#opt-topic"), cur = topicSel.value;
   topicSel.innerHTML = `<option value="">Auto-route</option>` + s.topics.map((t) => `<option value="${t.slug}">${esc(t.name)}</option>`).join("");
   topicSel.value = cur;
@@ -310,11 +314,274 @@ async function fixStatus() {
   if (s.running) setTimeout(fixStatus, 5000);
 }
 $("#fix-gaps").onclick = async () => {
-  if (!confirm("Claude (Sonnet, your Claude login) will look up the missing cases/Acts on official sites, download them into the knowledge base and write a report in improvement/gap_fixes/. This uses your Claude plan's usage. Continue?")) return;
+  if (!confirm("Claude (Sonnet, your Claude login) will look up the missing cases/Acts on official sites, download them into the knowledge base and write a report in weekly_workflow/gap_fixes/. This uses your Claude plan's usage. Continue?")) return;
   await api("/api/fix-gaps", "POST");
   fixStatus();
 };
 $("#menu-btn").addEventListener("click", fixStatus);
+
+// ---------------------------------------------------------------- live draft (co-editing, docs/CO_EDITING.md)
+// Each block is edited on its own. One edit per block is in flight at a time; its ack (block_updated with our req_id)
+// gives the new rev, then any text typed meanwhile is sent on top of it. Edits address blocks by id, never offsets.
+const draft = { id: null, a: null, limit: null, blocks: new Map(), order: [], reqs: 0, suggs: new Map() };
+const wsSend = (m) => state.ws?.readyState === 1 && state.ws.send(JSON.stringify(m));
+
+async function openDraft(a) {
+  let st;
+  try { st = await api("/api/drafts", "POST", { message_id: a.message_id }); }
+  catch { $("#stage").textContent = "⚠️ Could not open the draft"; return; }
+  a.draft_id = st.draft_id; renderMeta(a);
+  draft.a = a; select(a);
+  document.body.classList.add("drafting"); $("#draft").hidden = false; openDrawer(null);
+  renderDraft(st);
+  wsSend({ type: "draft_open", draft_id: st.draft_id });
+}
+function closeDraft() {
+  if (!draft.id) return;
+  flushAll();
+  wsSend({ type: "draft_close", draft_id: draft.id });
+  Object.assign(draft, { id: null, a: null, blocks: new Map(), order: [], suggs: new Map() });
+  document.body.classList.remove("drafting"); $("#draft").hidden = true;
+}
+$("#draft-back").onclick = closeDraft;
+$("#draft-copy").onclick = async () => {
+  const t = await fetch(`/api/drafts/${draft.id}/markdown`, { headers: { "X-Legalbot-User": UID } }).then((r) => r.text());
+  try { await navigator.clipboard.writeText(t); setSave("Copied"); } catch { setSave("Copy failed"); }
+};
+$("#draft-download").onclick = async () => {
+  const t = await fetch(`/api/drafts/${draft.id}/markdown`, { headers: { "X-Legalbot-User": UID } }).then((r) => r.text());
+  const url = URL.createObjectURL(new Blob([t], { type: "text/markdown" }));
+  const el = Object.assign(document.createElement("a"), { href: url, download: ($("#draft-title").textContent || "draft").slice(0, 60) + ".md" });
+  el.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
+};
+
+function renderDraft(st) {
+  const editing = document.activeElement?.closest?.(".dblock")?.dataset.id;
+  // keep text typed but not yet saved (e.g. while the connection was down); it is re-sent on top of the server copy
+  const unsaved = draft.id === st.draft_id ? [...draft.blocks.values()].map((r) => [r.block_id, localText(r), r.text]).filter(([, l, t]) => l !== t) : [];
+  draft.id = st.draft_id; draft.limit = st.word_limit; draft.blocks = new Map(); draft.order = [];
+  $("#draft-title").textContent = st.title;
+  $("#draft-blocks").innerHTML = "";
+  for (const b of st.blocks) { addBlockEl(b, null); }
+  draft.suggs = new Map();
+  (st.suggestions || []).forEach(upsertSugg);
+  mergeSources(st.sources || []);
+  setWords(st.words); setSave("Saved");
+  if (editing && draft.blocks.has(editing)) startEdit(editing);
+  for (const [id, text] of unsaved) { const r = draft.blocks.get(id); if (r) { r.pending = text; if (r.el.classList.contains("editing")) r.el.querySelector("textarea").value = text; queueEdit(r); } }
+}
+function addBlockEl(b, afterId, where) {   // afterId: insert after that block; where === "top": first block; else append
+  const el = document.createElement("div");
+  el.className = `dblock ${b.author}`; el.dataset.id = b.block_id;
+  el.innerHTML = `<div class="tools"><button data-t="ask" title="Ask the AI to revise this paragraph (select a passage first to point at it)">💬 Ask AI</button><button data-t="add" title="Add a paragraph below">+ ¶</button><button data-t="del" title="Delete this paragraph">Delete</button></div><div class="view"></div><textarea rows="1" spellcheck="true"></textarea><div class="note"></div><div class="ask" hidden></div><div class="suggs"></div>`;
+  const rec = { ...b, el, inflight: null, pending: null, timer: null };
+  draft.blocks.set(b.block_id, rec);
+  const after = afterId && draft.blocks.get(afterId)?.el;
+  if (after) after.after(el);
+  else if (where === "top") $("#draft-blocks").prepend(el);
+  else $("#draft-blocks").appendChild(el);
+  draft.order = [...$("#draft-blocks").children].map((x) => x.dataset.id);
+  renderView(rec);
+  const ta = el.querySelector("textarea");
+  el.querySelector(".view").onclick = (e) => { if (!e.target.closest(".cite, a")) startEdit(b.block_id); };
+  ta.oninput = () => { autosize(ta); rec.timer && clearTimeout(rec.timer); setSave("Saving…"); rec.timer = setTimeout(() => queueEdit(rec), 600); };
+  ta.onblur = () => { flush(rec); el.classList.remove("editing"); renderView(rec); };
+  ta.onkeydown = (e) => { if (e.key === "Escape" || (e.key === "Enter" && (e.metaKey || e.ctrlKey))) { e.preventDefault(); ta.blur(); } };
+  el.querySelector("[data-t=add]").onmousedown = (e) => e.preventDefault();
+  el.querySelector("[data-t=add]").onclick = () => { flush(rec); wsSend({ type: "block_insert", draft_id: draft.id, after_block_id: b.block_id, text: "", req_id: "r" + ++draft.reqs }); draft.focusReq = "r" + draft.reqs; };
+  el.querySelector("[data-t=ask]").onmousedown = (e) => { e.preventDefault(); rec.quote = selectionIn(el.querySelector(".view")); };
+  el.querySelector("[data-t=ask]").onclick = () => openAsk(rec);
+  el.querySelector("[data-t=del]").onmousedown = (e) => e.preventDefault();
+  el.querySelector("[data-t=del]").onclick = () => { if (rec.text.trim() && !confirm("Delete this paragraph?")) return; wsSend({ type: "block_delete", draft_id: draft.id, block_id: b.block_id }); };
+  return rec;
+}
+function renderView(rec) { rec.el.querySelector(".view").innerHTML = rec.text.trim() ? md(rec.text) : ""; rec.el.className = `dblock ${rec.author}${rec.el.classList.contains("editing") ? " editing" : ""}`; }
+function autosize(ta) { ta.style.height = "auto"; ta.style.height = ta.scrollHeight + "px"; }
+function startEdit(id) {
+  const rec = draft.blocks.get(id); if (!rec) return;
+  const ta = rec.el.querySelector("textarea");
+  rec.el.classList.add("editing"); ta.value = rec.pending ?? rec.text; autosize(ta); ta.focus();
+}
+function localText(rec) { return rec.el.classList.contains("editing") ? rec.el.querySelector("textarea").value : (rec.pending ?? rec.text); }
+function flush(rec) { if (rec.timer) { clearTimeout(rec.timer); rec.timer = null; } queueEdit(rec); }
+function flushAll() { draft.blocks.forEach(flush); }
+function queueEdit(rec) {
+  rec.timer = null;
+  const text = localText(rec);
+  if (rec.inflight) { rec.pending = text; return; }
+  if (text === rec.text) { rec.pending = null; return updateSave(); }
+  rec.pending = text;
+  rec.inflight = "r" + ++draft.reqs;
+  wsSend({ type: "block_edit", draft_id: draft.id, block_id: rec.block_id, base_rev: rec.rev, text, req_id: rec.inflight });
+  updateSave();
+}
+function updateSave() {
+  const busy = [...draft.blocks.values()].some((r) => r.inflight || r.timer || (r.pending != null && r.pending !== r.text));
+  setSave(busy ? "Saving…" : "Saved");
+}
+const setSave = (t) => ($("#draft-save").textContent = t);
+function setWords(n) {
+  const L = draft.limit;
+  $("#draft-words").textContent = L ? `${n} / ${L} words` : `${n} words`;
+  $("#draft-words").className = `badge ${L && n > L ? "warn" : "pass"}`;
+}
+
+function onDraftEvent(ev) {
+  if (ev.draft_id && ev.draft_id !== draft.id) return;
+  if (ev.words != null) setWords(ev.words);
+  switch (ev.type) {
+    case "draft_state": return renderDraft(ev);
+    case "draft_error": setSave("⚠️ " + ev.message); $("#draft-ai").textContent = ""; return;
+    case "block_updated": {
+      const rec = draft.blocks.get(ev.block.block_id); if (!rec) return;
+      const mine = ev.req_id && ev.req_id === rec.inflight;
+      Object.assign(rec, { rev: ev.block.rev, text: ev.block.text, kind: ev.block.kind, author: ev.block.author });
+      if (mine) { rec.inflight = null; if (rec.pending === rec.text) rec.pending = null; else if (rec.pending != null) queueEdit(rec); }
+      else if (rec.el.classList.contains("editing")) rec.el.querySelector(".note").textContent = "Changed in another window; your version will replace it when saved.";
+      if (!rec.el.classList.contains("editing")) renderView(rec);
+      draft.suggs.forEach((g) => g.s.block_id === rec.block_id && g.s.status !== "streaming" && renderSugg(g));   // diff against the new text
+      return updateSave();
+    }
+    case "edit_conflict": {   // our base_rev was old (another window saved first): resend our text on top of the latest
+      const rec = draft.blocks.get(ev.block.block_id); if (!rec) return;
+      Object.assign(rec, { rev: ev.block.rev, text: ev.block.text, inflight: null });
+      return queueEdit(rec);
+    }
+    case "block_inserted": {
+      if (draft.blocks.has(ev.block.block_id)) return;
+      const rec = addBlockEl(ev.block, ev.after_block_id, ev.after_block_id ? null : "top");
+      if (ev.req_id && ev.req_id === draft.focusReq) { draft.focusReq = null; startEdit(rec.block_id); }
+      return;
+    }
+    case "suggestion": return upsertSugg(ev.suggestion);
+    case "suggestion_text": {
+      const g = draft.suggs.get(ev.suggestion_id); if (!g) return;
+      g.text = ev.text; renderSugg(g); return;
+    }
+    case "ai_presence": {
+      document.querySelectorAll(".dblock.ai-busy").forEach((x) => x.classList.remove("ai-busy"));
+      (ev.block_ids || []).forEach((id) => draft.blocks.get(id)?.el.classList.add("ai-busy"));
+      $("#draft-ai").textContent = ev.block_ids?.length ? `AI is ${ev.stage}…` : "";
+      $("#draft-stop").hidden = !ev.block_ids?.length; return;
+    }
+    case "draft_sources": return mergeSources(ev.sources);
+    case "block_deleted": {
+      const rec = draft.blocks.get(ev.block_id); if (!rec) return;
+      rec.el.remove(); draft.blocks.delete(ev.block_id); draft.order = draft.order.filter((x) => x !== ev.block_id);
+      return updateSave();
+    }
+  }
+}
+window.addEventListener("beforeunload", () => draft.id && flushAll());
+
+// ---- asking the AI: comment box -> draft_revise -> suggestion card (streams, then diff + accept / reject)
+const PRESETS = ["More critical analysis", "Make it shorter", "Clearer and more concise", "Add a supporting authority", "Fix grammar and flow"];
+function selectionIn(view) {
+  const sel = window.getSelection();
+  return sel && !sel.isCollapsed && view.contains(sel.anchorNode) && view.contains(sel.focusNode) ? sel.toString().trim().slice(0, 1500) : "";
+}
+function openAsk(rec) {
+  const box = rec.el.querySelector(".ask");
+  box.hidden = false;
+  box.innerHTML = `${rec.quote ? `<div class="quote">“${esc(rec.quote.slice(0, 300))}${rec.quote.length > 300 ? "…" : ""}”</div>` : ""}
+    <textarea placeholder="What should the AI change in this paragraph?"></textarea>
+    <div class="row">${PRESETS.map((p) => `<button class="preset">${esc(p)}</button>`).join("")}</div>
+    <div class="row"><button class="primary" data-go>Ask AI</button><button class="ghost" data-x>Cancel</button><span class="muted small">⌘/Ctrl+Enter to send</span></div>`;
+  const ta = box.querySelector("textarea");
+  box.querySelectorAll(".preset").forEach((b) => (b.onclick = () => { ta.value = b.textContent; ta.focus(); }));
+  const go = () => { const c = ta.value.trim(); if (!c) return ta.focus(); askAI(rec.block_id, c, rec.quote || ""); box.hidden = true; box.innerHTML = ""; };
+  box.querySelector("[data-go]").onclick = go;
+  box.querySelector("[data-x]").onclick = () => { box.hidden = true; box.innerHTML = ""; };
+  ta.onkeydown = (e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); go(); } if (e.key === "Escape") box.querySelector("[data-x]").click(); };
+  ta.focus();
+}
+function askAI(blockId, comment, quote) {
+  const rec = draft.blocks.get(blockId); if (rec) flush(rec);   // the model should read what you just typed
+  wsSend({ type: "draft_revise", draft_id: draft.id, block_ids: [blockId], comment, quote,
+    ...(state.status?.public ? { api_key: store.get("legalbot_key_anthropic") } : {}),
+    options: { provider: $("#opt-provider").value, strict: $("#opt-strict").checked } });
+  $("#draft-ai").textContent = "Asking the AI…"; $("#draft-stop").hidden = false;
+}
+$("#draft-stop").onclick = () => { wsSend({ type: "draft_revise_stop", draft_id: draft.id }); $("#draft-ai").textContent = ""; $("#draft-stop").hidden = true; };
+
+function upsertSugg(s) {
+  const live = ["streaming", "open", "stale"].includes(s.status);
+  let g = draft.suggs.get(s.id);
+  if (!live) { if (g) { g.el.remove(); draft.suggs.delete(s.id); } return; }
+  const rec = draft.blocks.get(s.block_id); if (!rec) return;
+  if (!g) {
+    g = { el: Object.assign(document.createElement("div"), { className: "sugg" }), text: s.new_text || "" };
+    rec.el.querySelector(".suggs").appendChild(g.el); draft.suggs.set(s.id, g);
+  }
+  g.s = s; if (s.status !== "streaming") g.text = s.new_text;
+  renderSugg(g);
+}
+function renderSugg(g) {
+  const s = g.s, rec = draft.blocks.get(s.block_id), v = s.validation || {};
+  g.el.className = `sugg ${s.status}`;
+  if (s.status === "streaming") {
+    g.el.innerHTML = `<div class="sugg-head">AI is writing a suggestion… <span class="muted">(${esc(s.comment.slice(0, 80))})</span></div><div class="view typing">${md(g.text)}</div>`;
+    return;
+  }
+  const badges = [];
+  if (v.unsupported_authorities?.length) badges.push(`<span class="badge warn" title="${esc(v.unsupported_authorities.join("; "))}">⚠︎ check: ${esc(v.unsupported_authorities.join("; "))}</span>`);
+  if (v.invalid_labels?.length) badges.push(`<span class="badge fail">unknown citation ${esc(v.invalid_labels.join(", "))}</span>`);
+  if (v.verdict && v.verdict !== "n/a") badges.push(`<span class="badge ${v.verdict}">grounding ${esc(v.verdict)}</span>`);
+  const stale = s.status === "stale";
+  g.attempt = s.parent_id ? ((draft.suggAttempt?.[s.parent_id] || 1) + 1) : 1;
+  (draft.suggAttempt ||= {})[s.id] = g.attempt;
+  g.el.innerHTML = `<div class="sugg-head">${stale ? "⚠︎ You changed this paragraph after the AI read it" : "AI suggestion"}${g.attempt > 1 ? ` · attempt ${g.attempt}` : ""}</div>
+    <div class="reason">${esc(s.reason)}${s.comment ? ` <span class="muted">— you asked: “${esc(s.comment.slice(0, 120))}”</span>` : ""}</div>
+    <div class="diff">${s.new_text.trim() ? wordDiff(rec ? rec.text : "", s.new_text) : `<del>${esc(rec ? rec.text : "")}</del> <i class="muted">(remove this paragraph)</i>`}</div>
+    ${badges.length ? `<div class="row">${badges.join("")}</div>` : ""}
+    <div class="row">${stale
+      ? `<button class="ghost" data-a="regen">Regenerate</button><button class="ghost" data-a="force">Apply anyway</button><button class="ghost" data-a="drop">Dismiss</button>`
+      : `<button class="primary" data-a="accept">Accept</button><button class="ghost" data-a="reject">Reject…</button>`}</div>
+    <div class="why" hidden>
+      <textarea placeholder="Why? e.g. too long, keep my example, wrong case, not critical enough (the AI tries again with this, and it is saved to improve future drafts)"></textarea>
+      <div class="row"><button class="primary" data-a="retry">Try again</button><button class="ghost" data-a="drop">Just reject</button><span class="muted small">⌘/Ctrl+Enter = try again</span></div>
+    </div>`;
+  const why = g.el.querySelector(".why"), wta = why.querySelector("textarea");
+  const reject = (retry) => {
+    if (retry && rec) flush(rec);
+    wsSend({ type: "suggestion_reject", draft_id: draft.id, suggestion_id: s.id, reason: wta.value.trim(), retry,
+      ...(retry ? { ...(state.status?.public ? { api_key: store.get("legalbot_key_anthropic") } : {}), options: { provider: $("#opt-provider").value, strict: $("#opt-strict").checked } } : {}) });
+    if (retry) { $("#draft-ai").textContent = "Asking the AI again…"; $("#draft-stop").hidden = false; }
+  };
+  g.el.querySelectorAll("[data-a]").forEach((b) => (b.onclick = () => {
+    const a = b.dataset.a;
+    if (a === "accept" || a === "force") { if (rec) flush(rec); wsSend({ type: "suggestion_accept", draft_id: draft.id, suggestion_id: s.id, force: a === "force" }); }
+    else if (a === "reject") { why.hidden = false; wta.focus(); }
+    else if (a === "retry") { if (!wta.value.trim()) { wta.placeholder = "Say what was wrong, so the AI can fix it"; return wta.focus(); } reject(true); }
+    else if (a === "regen") reject(true);
+    else reject(false);
+  }));
+  wta.onkeydown = (e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); g.el.querySelector("[data-a=retry]").click(); } };
+  citeTitles({ body: g.el, support: draft.a?.support });
+}
+function mergeSources(list) {
+  const a = draft.a; if (!a || !list?.length) return;
+  a.sources = a.sources || [];
+  const have = new Set(a.sources.map((x) => x.label));
+  list.forEach((x) => { if (!have.has(x.label)) { a.sources.push({ kind: "", retrieved_by: "revision", score: "", ...x }); have.add(x.label); } });
+  renderSources(a);
+}
+// word-level diff (LCS); paragraphs are short, so the quadratic table is fine; very long ones fall back to old/new
+function wordDiff(a, b) {
+  const A = a.match(/\s+|[^\s]+/g) || [], B = b.match(/\s+|[^\s]+/g) || [];
+  if (A.length * B.length > 400000) return `<del>${esc(a)}</del><ins>${esc(b)}</ins>`;
+  const n = A.length, m = B.length, L = Array.from({ length: n + 1 }, () => new Uint16Array(m + 1));
+  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) L[i][j] = A[i] === B[j] ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1]);
+  const out = []; let i = 0, j = 0;
+  const push = (t, s) => { const last = out[out.length - 1]; if (last && last[0] === t) last[1] += s; else out.push([t, s]); };
+  while (i < n && j < m) {
+    if (A[i] === B[j]) { push("=", A[i]); i++; j++; }
+    else if (L[i + 1][j] >= L[i][j + 1]) push("-", A[i++]); else push("+", B[j++]);
+  }
+  while (i < n) push("-", A[i++]); while (j < m) push("+", B[j++]);
+  return out.map(([t, s]) => t === "=" ? esc(s) : t === "-" ? `<del>${esc(s)}</del>` : `<ins>${esc(s)}</ins>`).join("")
+    .replace(/\[(S\d+)\]/g, '<span class="cite" data-label="$1">[$1]</span>');
+}
 
 // ---------------------------------------------------------------- boot
 $("#composer").onsubmit = (e) => { e.preventDefault(); send(); };

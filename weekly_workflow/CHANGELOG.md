@@ -24,7 +24,7 @@ review also go in that area's `kb/topics/<area>/style.md` → "Review log", whic
   `kb/topics/eu-law/raw/case_law/`.
 
 ## 2026-11-19 — Review of law & medicine essay (fetal abnormality v PGT)
-- **Trigger:** trace `20261119-204531-55a2cd` · gap item `improvement/knowledge_gaps/2026-11-19/204922-missing-authority-20261119-204531-55a2cd.md`
+- **Trigger:** trace `20261119-204531-55a2cd` · gap item `weekly_workflow/knowledge_gaps/2026-11-19/204922-missing-authority-20261119-204531-55a2cd.md`
 - **Finding:** the "missing" authorities (*Crowter*, *Jepson*, Robinson 2024, Sheldon & Wilkinson 2001, HFEA s 13(9)) were
   in the knowledge base; retrieval did not reach them. One wrong citation came from our own note.
 - **Changes**

@@ -22,7 +22,6 @@ def _personal() -> tuple[str, str]:
     """Your name(s) and student ID come from ~/.config/legalbot/pii.yaml (outside the project, never uploaded)."""
     try:
         import yaml
-        from .. import config
         import os
         from pathlib import Path
         p = Path(os.environ.get("LEGALBOT_PII", Path.home() / ".config" / "legalbot" / "pii.yaml"))

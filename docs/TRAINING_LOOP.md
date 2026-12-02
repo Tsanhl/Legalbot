@@ -3,6 +3,8 @@
 One command tests the bot, marks it against first-class (70+) standard, learns from every mistake and measures
 whether it is improving. Nothing is committed: you review, then commit what you want to keep.
 Where each lesson ends up, and how to trace it back: [`kb/LESSONS.md`](../kb/LESSONS.md).
+The lighter weekly routine (report, learn from your feedback, fill gaps, mark website questions) is
+`python -m legalbot.weekly`: [`weekly_workflow/README.md`](../weekly_workflow/README.md).
 
 ## Who does what
 
@@ -64,12 +66,13 @@ Useful options: `--max-rechecks 5` (0 = re-check all), `--checkpoint 100`, `--ch
 
 ## What to read after a run
 
-1. `improvement/training_runs/<run>/summary.md`: scores, estimated marks, legal errors, what changed, what was undone,
+1. `weekly_workflow/training_runs/<run>/summary.md`: scores, estimated marks, legal errors, what changed, what was undone,
    and "Needs you" (things only you can do, e.g. law the gap fixer could not download).
 2. `changes.md` in the same folder: every rule added and every note corrected (was / now).
 3. At a checkpoint: `eval/reviews/<date>-after-<n>.md` and `checkpoint.md`.
 
-To undo a change, copy the file back from the run's `backup/` (or `backup_learn/`) folder.
+To undo a change, copy the file back from the run's `backup/` (or `backup_learn/`) folder. Backups of finished runs
+are deleted once their changes have been reviewed (the private backup keeps the history).
 
 ## Safeguards
 

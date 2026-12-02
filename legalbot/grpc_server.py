@@ -51,6 +51,8 @@ class RetrievalServicer(rpc.RetrievalServicer):
 
     def Retrieve(self, req, ctx):
         self._maybe_reload()
+        if req.ids:   # exact sections (e.g. the sources an answer already cites), no search
+            return pb.RetrieveResponse(sources=[pb.Source(**s) for s in self.engine.by_ids(list(req.ids))], confidence=1.0)
         r = self.engine.retrieve(req.query, list(req.topics) or None, req.top_k or None)
         return pb.RetrieveResponse(sources=[pb.Source(**s) for s in r["sources"]], confidence=r["confidence"],
                                    debug_json=json.dumps(r["debug"], default=str))

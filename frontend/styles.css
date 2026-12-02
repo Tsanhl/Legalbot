@@ -139,3 +139,55 @@ dialog menu { display: flex; justify-content: flex-end; gap: 8px; padding: 0; ma
 .public-only { display: none; }
 body.public .public-only { display: block; }
 body.public .local-only, body.public #fix-gaps, body.public #fix-status, body.public #open-settings + .side-title + #fix-gaps { display: none; }
+
+/* live draft (co-editing, docs/CO_EDITING.md) */
+#draft { flex: 1; overflow-y: auto; padding: 84px 16px 40px; }
+body.drafting #chat, body.drafting #composer, body.drafting #stage { display: none; }
+.draft-head { max-width: 760px; margin: 0 auto 6px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.draft-title { flex: 1; min-width: 0; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.draft-title b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+.draft-hint { max-width: 760px; margin: 0 auto 18px; }
+#draft-blocks { max-width: 760px; margin: 0 auto; }
+.dblock { position: relative; border-radius: 10px; padding: 4px 10px; margin: 0 -10px 6px; border: 1px solid transparent; }
+.dblock:hover { border-color: var(--line); }
+.dblock.editing { border-color: var(--accent); background: var(--surface); }
+.dblock.user { border-left: 3px solid var(--ok); }
+.dblock.mixed { border-left: 3px solid var(--accent); }
+.dblock .view { cursor: text; min-height: 1.6em; overflow-wrap: anywhere; }
+.dblock .view p { margin: .4em 0; }
+.dblock .view h1, .dblock .view h2, .dblock .view h3, .dblock .view h4 { margin: .5em 0 .2em; }
+.dblock .view:empty::before { content: "Empty paragraph"; color: var(--muted); }
+.dblock textarea { display: none; width: 100%; border: 0; outline: 0; resize: none; background: transparent;
+  font: 15px/1.6 ui-monospace, Menlo, monospace; padding: 4px 0; overflow: hidden; }
+.dblock.editing textarea { display: block; } .dblock.editing .view { display: none; }
+.dblock .tools { position: absolute; right: 6px; top: -12px; display: none; gap: 4px; }
+.dblock:hover .tools, .dblock.editing .tools { display: flex; }
+.dblock .tools button { border: 1px solid var(--line); background: var(--surface-2); border-radius: 8px; font-size: 12px;
+  padding: 1px 8px; cursor: pointer; color: var(--muted); }
+.dblock .tools button:hover { color: var(--ink); }
+.dblock .note { font-size: 12px; color: var(--warn); }
+@media (max-width: 600px) { .dblock .tools { display: flex; position: static; justify-content: flex-end; } }
+.small-btn { padding: 1px 10px; font-size: 12px; }
+#draft-ai { color: var(--accent); }
+.dblock.ai-busy { border-color: var(--accent); border-style: dashed; }
+.dblock .ask { margin: 8px 0 4px; padding: 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
+.dblock .ask[hidden] { display: none; }
+.dblock .ask textarea { display: block; width: 100%; min-height: 60px; border: 1px solid var(--line); border-radius: 8px;
+  background: var(--bg); padding: 6px 8px; resize: vertical; font: inherit; overflow: auto; }
+.dblock .ask .quote { font-size: 13px; color: var(--muted); border-left: 3px solid var(--accent); padding-left: 8px; margin-bottom: 6px; }
+.dblock .ask .row, .sugg .row { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin-top: 8px; }
+.preset { border: 1px solid var(--line); background: none; border-radius: 999px; font-size: 12px; padding: 1px 9px; cursor: pointer; color: var(--muted); }
+.preset:hover { color: var(--ink); }
+.sugg { margin: 8px 0 4px; padding: 10px 12px; border: 1px solid var(--accent); border-radius: 10px; background: var(--surface); }
+.sugg.stale { border-color: var(--warn); }
+.sugg .sugg-head { font-size: 12px; color: var(--accent); font-weight: 600; margin-bottom: 4px; }
+.sugg.stale .sugg-head { color: var(--warn); }
+.sugg .reason { font-size: 13px; color: var(--muted); margin-bottom: 6px; }
+.sugg .diff { white-space: pre-wrap; overflow-wrap: anywhere; }
+.sugg del { color: var(--bad); text-decoration: line-through; background: rgba(248,81,73,.12); }
+.sugg ins { color: var(--ok); text-decoration: none; background: rgba(63,185,80,.14); }
+.sugg .row .primary, .sugg .row .ghost { padding: 3px 12px; font-size: 13px; }
+.sugg .why { margin-top: 8px; }
+.sugg .why[hidden] { display: none; }
+.sugg .why textarea { display: block; width: 100%; min-height: 54px; border: 1px solid var(--line); border-radius: 8px;
+  background: var(--bg); padding: 6px 8px; resize: vertical; font: inherit; }

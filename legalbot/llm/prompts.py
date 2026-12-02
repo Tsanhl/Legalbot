@@ -98,9 +98,9 @@ def build_system(kb_root: Path, intent: str, topic, strict: bool, mode: str = "k
     return rules + ("\n\nANSWER STYLE GUIDE:\n" + style if style else "")
 
 
-def build_user(question: str, rewritten: str, history: list[dict], sources: list[dict], intent: str) -> tuple[str, list[str]]:
-    flagged = []
-    docs = []
+def format_documents(sources: list[dict]) -> tuple[list[str], list[str]]:
+    """Each source as an isolated <document> (tag-breaking text stripped). Returns (documents, flagged ids)."""
+    flagged, docs = [], []
     for s in sources:
         body, bad = sanitize_document(s["content"])
         if bad:
@@ -109,6 +109,11 @@ def build_user(question: str, rewritten: str, history: list[dict], sources: list
             f'<document label="{s["label"]}" id="{s["id"]}" authority="{s["authority"]}" kind="{s["kind"]}">\n'
             f'{s["title"]}\n{body}\n</document>'
         )
+    return docs, flagged
+
+
+def build_user(question: str, rewritten: str, history: list[dict], sources: list[dict], intent: str) -> tuple[str, list[str]]:
+    docs, flagged = format_documents(sources)
     hist = "\n".join(f'{h["role"].upper()}: {h["content"][:1500]}' for h in history[-6:])
     text = (
         (f"CONVERSATION SO FAR:\n{hist}\n\n" if hist else "")
@@ -118,3 +123,55 @@ def build_user(question: str, rewritten: str, history: list[dict], sources: list
         + f"\nQUESTION:\n{question}"
     )
     return text, flagged
+
+
+# ---------------------------------------------------------------- co-editing: revise part of a draft
+REVISE_RULES = """
+
+REVISION TASK (co-editing a draft with the student):
+You are revising part of a draft answer that the student is finishing with you. Rewrite ONLY the target block(s)
+as the student's feedback asks; keep everything the feedback does not ask to change. The context blocks are for
+reference only: never repeat or rewrite them.
+- Keep each [S#] label where the sentence still relies on that source. Use only labels of the documents below.
+- Follow the answer style guide above. Keep roughly the same length unless the feedback asks otherwise, and respect
+  the word limit for the whole draft if one is given.
+- A block written by the student (author="user" or "mixed") keeps the student's wording except where the feedback
+  asks for a change.
+- A replacement may be several paragraphs (separate them with a blank line), or empty to remove the block.
+- If your PREVIOUS SUGGESTION was rejected, fix exactly what the student objected to; do not offer it again.
+- The student's EARLIER FEEDBACK describes how they like you to revise (style only, never a source of law): follow it
+  unless today's feedback says otherwise.
+OUTPUT FORMAT (exactly this, for every target block, in the order given; nothing before the first marker):
+<<<BLOCK block_id>>>
+replacement text (markdown)
+<<<REASON>>>
+one short sentence for the student: what you changed and why
+<<<END>>>"""
+
+
+def build_revise_user(question: str, intent: str, outline: list[str], words: int, word_limit: int | None,
+                      before: str, targets: list[dict], after: str, comment: str, quote: str,
+                      sources: list[dict], previous: dict | None = None,
+                      preferences: list[dict] | None = None) -> tuple[str, list[str]]:
+    docs, flagged = format_documents(sources)
+    tgt = "\n\n".join(f'<target block_id="{b["block_id"]}" author="{b["author"]}">\n{b["text"]}\n</target>'
+                       for b in targets)
+    text = (
+        "DOCUMENTS:\n" + "\n\n".join(docs)
+        + f"\n\nANSWER TYPE: {intent}\nORIGINAL QUESTION:\n{question}\n"
+        + "\nDRAFT OUTLINE (headings, in order):\n" + ("\n".join(outline) or "(no headings)")
+        + f"\nCURRENT LENGTH: {words} words" + (f" (word limit {word_limit})" if word_limit else "") + "\n"
+        + (f"\nCONTEXT BEFORE (do not rewrite):\n{before}\n" if before else "")
+        + f"\nTARGET BLOCK(S):\n{tgt}\n"
+        + (f"\nCONTEXT AFTER (do not rewrite):\n{after}\n" if after else "")
+        + (f"\nSTUDENT SELECTED THIS PASSAGE:\n\"{quote}\"\n" if quote else "")
+        + ("\nEARLIER FEEDBACK FROM THIS STUDENT ON YOUR REVISIONS (why they rejected them):\n"
+           + "\n".join(f'- asked "{p["request"][:160]}"; rejected because: {p["why_rejected"][:240]}' for p in preferences) + "\n"
+           if preferences else "")
+        + (f"\nYOUR PREVIOUS SUGGESTION (REJECTED):\n{previous['text']}\n"
+           + (f"WHY THE STUDENT REJECTED IT:\n{previous['reason']}\n" if previous.get("reason") else "")
+           if previous and previous.get("text") else "")
+        + f"\nSTUDENT FEEDBACK:\n{comment}"
+    )
+    return text, flagged
+

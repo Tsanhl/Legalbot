@@ -452,6 +452,22 @@ class RetrievalEngine:
         debug["timings_ms"]["total"] = _ms(t0)
         return {"sources": sources, "confidence": confidence, "debug": debug}
 
+    def by_ids(self, ids: list[str]) -> list[dict]:
+        """Sections by stable id, in the given order (unknown ids are skipped). Labels are left for the caller."""
+        if getattr(self, "_id_map_n", None) != len(self.sections):
+            self._id_map = {s.id: i for i, s in enumerate(self.sections)}
+            self._id_map_n = len(self.sections)
+        out = []
+        for sid in ids:
+            i = self._id_map.get(sid)
+            if i is None:
+                continue
+            s = self.sections[i]
+            out.append({"id": s.id, "title": s.title, "topic": s.topic, "kind": s.kind, "authority": s.authority,
+                        "content": s.content, "original_path": s.original_path, "score": 0.0, "label": "",
+                        "retrieved_by": "id"})
+        return out
+
     def _confidence(self, query: str, final) -> float:
         """0..1 blend of three calibrated signals (tune ranges in config.yaml -> retrieval.calibration)."""
         if not final:
