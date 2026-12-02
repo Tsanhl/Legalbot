@@ -158,6 +158,16 @@ def _codex_cli(system, prompt, model, pcfg) -> Iterator[str]:
 # ---------------------------------------------------------------- mock
 def _mock(prompt: str) -> Iterator[str]:
     """Extractive stand-in: first sentences of each document, with labels. Proves the pipeline."""
+    targets = re.findall(r'<target block_id="([^"]+)"[^>]*>\n(.*?)\n</target>', prompt, re.S)
+    if targets:   # co-editing revision: echo each block with a visible change, in the revision format
+        fb = re.search(r"STUDENT FEEDBACK:\n(.*)\Z", prompt, re.S)
+        note = (fb.group(1).strip() if fb else "")[:80]
+        for bid, text in targets:
+            yield f"<<<BLOCK {bid}>>>\n"
+            for w in re.findall(r"\S+\s*", text):
+                yield w
+            yield f" (Test-mode revision for: {note})\n<<<REASON>>>\nTest mode: no model was called; this only shows the pipeline.\n<<<END>>>\n"
+        return
     docs = re.findall(r'<document label="(S\d+)"[^>]*>\n(.*?)\n(.*?)</document>', prompt, re.S)
     if not docs:
         yield "The knowledge base does not contain material on this question."

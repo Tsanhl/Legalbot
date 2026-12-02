@@ -1,7 +1,7 @@
 # Five test questions (send them in the chat, Type: Auto-detect)
 
 After each answer: click **Sources (n)**, check the grounding tag, and use 👍 / 👎 with a comment. Comments land in
-`improvement/user_feedback/<date>/`; anything the bot could not find lands in `improvement/knowledge_gaps/<date>/`.
+`weekly_workflow/user_feedback/<date>/`; anything the bot could not find lands in `weekly_workflow/knowledge_gaps/<date>/`.
 
 ## 1. Everyday, short (commercial / consumer) – expect ~200 words
 > I bought a laptop from a shop in the UK 5 weeks ago and it keeps shutting down. The shop says I can only have it repaired. Is that right?

@@ -15,12 +15,12 @@ Chat Service  (FastAPI, legalbot/chat/)
    ├─► Retrieval         Markdown KB: heading sections + BM25 (+ synonyms)
    │                     Vector RAG:  chunks + bge-small embeddings + FAISS
    │                     → RRF fusion at section level → bge cross-encoder rerank → top-K + confidence
-   ├─  Fallback gate     confidence < min_confidence (strict mode) → "can't confirm" + review queue
+   ├─  Fallback gate     confidence < min_confidence (strict mode) → "can't confirm" (counted in the weekly report)
    ├─  Prompt            system rules + style guide (by intent / topic) + <document> isolated context
    └─► LLM (server-stream)   anthropic API | claude_cli (your Claude Code login) | codex_cli | mock
           tokens ──gRPC stream──► Chat Service ──WebSocket──► Client
    └─  Output validation  [S#] labels exist, cases / Acts / Articles appear in context → pass/warn/fail badge
-   └─  Trace              debug/logs/<date>.jsonl (every stage, scores, timings)
+   └─  Trace              weekly_workflow/debug/logs/<date>.jsonl (every stage, scores, timings)
 ```
 
 ## Offline paths
@@ -30,8 +30,9 @@ Chat Service  (FastAPI, legalbot/chat/)
 | Index build (write-then-swap) | `python -m legalbot.index build` | `data/indexes/` and `last_indexed` in each manifest |
 | Freshness check | `python -m legalbot.index status` | – (lists new/changed originals per topic) |
 | Retrieval eval | `python -m legalbot.evaluate` | `eval/runs/<ts>.json` (Recall@K, MRR, fallback accuracy) |
-| Update loop | `python -m legalbot.loop list / cluster / promote / out-of-scope` | `improvement/`, `eval/evalset.yaml` |
-| Issue filing | UI ⚑ report / 👎 | `debug/issues/<date>-<FM>-<slug>/` |
+| Weekly workflow | `python -m legalbot.weekly [--until learn/gaps/site]` (guide: `weekly_workflow/README.md`) | `weekly_workflow/weeks/<run>/`, `kb/style/`, `kb/topics/` |
+| Retrieval test from the logs | `python -m legalbot.weekly promote <trace> --source <id>` / `out-of-scope <trace>` | `eval/evalset.yaml` |
+| Issue filing | UI ⚑ report | `weekly_workflow/debug/issues/<date>-<FM>-<slug>/` |
 
 ## Data layout
 
@@ -45,14 +46,14 @@ kb/
   feedback/                       extracted assessment feedback (shapes prompts; NOT retrieved as evidence)
   synonyms.yaml                   BM25 alias groups (FM1 fix)
 eval/evalset.yaml                 core / paraphrase / negative cases
-debug/{logs,issues,playbook.md}   retrieval debug logging + one folder per issue
-improvement/                      user_feedback/ + knowledge_gaps/ + daily_review/ (by date); pending.jsonl
+weekly_workflow/                  user_feedback/ + knowledge_gaps/ (by date), inbox.md, weeks/, training_runs/, gap_fixes/
+weekly_workflow/debug/            logs/ (one trace per answer), issues/, playbook.md
 ```
 
 ## Hallucination layers
 1. **Prompt restriction**: grounding rules, `[S#]` citation labels, "[authority not in knowledge base]" placeholder, strict / extended modes.
 2. **Retrieval quality**: hybrid BM25 + vector, RRF, cross-encoder rerank, topic filter, parent-section expansion.
-3. **Output validation**: label check + authority-in-context check → badge + review queue on fail.
+3. **Output validation**: label check + authority-in-context check → badge; failures and missing authorities become knowledge-gap items.
 4. **Fallback**: confidence gate before the LLM is called; out-of-scope reply.
 
 ## Safety

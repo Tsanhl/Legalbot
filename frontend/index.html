@@ -61,6 +61,16 @@
   </aside>
 
   <main id="main">
+    <section id="draft" hidden>
+      <header class="draft-head">
+        <button id="draft-back" class="ghost">← Chat</button>
+        <div class="draft-title"><b id="draft-title"></b><span id="draft-words" class="badge"></span><span id="draft-save" class="muted small"></span><span id="draft-ai" class="small"></span><button id="draft-stop" class="ghost small-btn" hidden>Stop AI</button></div>
+        <button id="draft-copy" class="ghost" title="Copy the draft as Markdown">Copy</button>
+        <button id="draft-download" class="ghost" title="Download the draft as a Markdown file">.md</button>
+      </header>
+      <p class="muted small draft-hint">Click any paragraph to edit it; changes save automatically (⌘/Ctrl+Enter or Esc to finish). Select a passage and press 💬 Ask AI to have the model revise it: its change appears as a suggestion you accept or reject.</p>
+      <div id="draft-blocks"></div>
+    </section>
     <section id="chat">
       <div id="empty">
         <h1>Hello there</h1>
@@ -100,7 +110,7 @@
   <dialog id="fb-dlg">
     <form method="dialog">
       <h3 id="fb-title">Feedback</h3>
-      <p class="muted small">Saved to <code>improvement/user_feedback/&lt;date&gt;/</code> with the question and answer, for the daily review.</p>
+      <p class="muted small">Saved to <code>weekly_workflow/user_feedback/&lt;date&gt;/</code> with the question and answer; the weekly run learns from it.</p>
       <label>What was good or wrong? (optional) <textarea id="fb-comment" rows="4" placeholder="e.g. missed Mickelsson; wrong section; structure fine but too descriptive"></textarea></label>
       <menu><button value="cancel" class="ghost">Cancel</button><button id="fb-save" value="ok" class="primary">Save feedback</button></menu>
     </form>
@@ -109,7 +119,7 @@
   <dialog id="issue-dlg">
     <form method="dialog">
       <h3>Report a retrieval / answer issue</h3>
-      <p class="muted small">Saves the full trace to <code>debug/issues/&lt;date&gt;-&lt;FM&gt;-…/</code> for the debug playbook.</p>
+      <p class="muted small">Saves the full trace to <code>weekly_workflow/debug/issues/&lt;date&gt;-&lt;FM&gt;-…/</code> for the debug playbook.</p>
       <label>Failure mode <select id="issue-fm"></select></label>
       <label>Expected source (optional) <input id="issue-expected" placeholder="e.g. competition-law/notes/art102.md#abuse" /></label>
       <label>What went wrong <textarea id="issue-note" rows="4"></textarea></label>
@@ -117,6 +127,6 @@
     </form>
   </dialog>
 
-  <script src="/static/app.js?v=20261124b"></script>
+  <script src="/static/app.js?v=20261202e"></script>
 </body>
 </html>

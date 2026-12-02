@@ -34,6 +34,7 @@ message RetrieveRequest {
   repeated string topics = 2;
   int32 top_k = 3;
   string trace_id = 4;
+  repeated string ids = 5;        // if set: return exactly these sections, in this order (no search)
 }
 
 message Source {

@@ -3,8 +3,8 @@
 **Order of investigation:** retrieval result → prompt context → LLM wording. Never tune the prompt
 before you've confirmed the right section reached the top-K.
 
-Every turn writes a full trace to `debug/logs/YYYY-MM-DD.jsonl` (also visible in the UI → Debug / Logs tabs).
-Use the UI's **⚑ report** button (or 👎) on a bad answer: it saves `debug/issues/<date>-<FM>-<slug>/`
+Every turn writes a full trace to `weekly_workflow/debug/logs/YYYY-MM-DD.jsonl` (also visible in the UI → Debug / Logs tabs).
+Use the UI's **⚑ report** button on a bad answer: it saves `weekly_workflow/debug/issues/<date>-<FM>-<slug>/`
 with `issue.md` (fill in diagnosis + fix) and `trace.json` (frozen evidence).
 
 Inspect retrieval without the LLM:
@@ -57,11 +57,13 @@ using the eval run (look at negative-case confidences vs answerable ones).
 ---
 
 ## Knowledge update loop
+The weekly report (`python -m legalbot.weekly`, guide in `weekly_workflow/README.md`) lists the week's unanswered,
+low-confidence and grounding-fail questions and measures retrieval on `eval/evalset.yaml`. For one of them:
 ```
-unanswered / low-confidence / 👎  →  review_queue/pending.jsonl
-  → python -m legalbot.loop cluster          (group by topic + shared terms)
-  → expert review: add material | fix KB | mark out-of-scope
-  → python -m legalbot.index build           (re-index)
-  → python -m legalbot.loop promote <trace> --source <id>   (add to eval set)
-  → python -m legalbot.evaluate              (Recall@K / MRR / fallback accuracy must not drop)
+  → diagnose with this playbook (retrieval → prompt context → LLM wording)
+  → fix: add material | fix the note | synonyms / aliases
+  → python -m legalbot.index build                                  (re-index)
+  → python -m legalbot.weekly promote <trace> --source <id>         (it becomes a retrieval test case)
+     or python -m legalbot.weekly out-of-scope <trace>              (a "should not answer" test case)
+  → python -m legalbot.evaluate                                     (Recall@K / MRR / fallback accuracy must not drop)
 ```

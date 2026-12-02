@@ -4,9 +4,15 @@ paths:
   kb: kb                                   # knowledge base: topics/<slug>/{raw,notes}, style/
   indexes: data/indexes                    # generated, safe to delete + rebuild
   db: data/conversations.sqlite3           # conversation store
-  debug: debug                             # logs/ + issues/ + playbook
-  review_queue: improvement               # user_feedback/, knowledge_gaps/, daily_review/ (by date)
+  workflow: weekly_workflow                # feedback, knowledge gaps, training runs, weekly runs (see its README)
+  debug: weekly_workflow/debug             # logs/ (one trace per answer) + issues/ + playbook.md
   eval: eval
+
+weekly:                     # python -m legalbot.weekly (weekly_workflow/README.md)
+  until: report             # how far a run goes: report (no Claude) | learn | gaps | site
+  days: 7                   # the report covers this many days
+  max_rechecks: 3           # learn: questions re-answered and re-marked to test the new rules
+  site_questions: 30        # site: website questions marked per run
 
 grpc:
   host: 127.0.0.1

@@ -60,15 +60,17 @@ browser ── WebSocket ──► chat service ──gRPC──► query proces
 
 - Knowledge base: `kb/topics/<area>/` holds one area of law per folder, with `notes/` and `raw/<type>/`.
 - Answer instructions: `kb/style/` (essay, problem question, general, common rules) and `kb/topics/<area>/style.md`.
-- Design notes: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) · debugging: [debug/playbook.md](debug/playbook.md).
+- Design notes: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) · debugging: [weekly_workflow/debug/playbook.md](weekly_workflow/debug/playbook.md).
 
 ## Improving it
 
-Feedback (👍 / 👎 with a comment) and gaps the system detects are filed by date under `improvement/` (see
-[improvement/README.md](improvement/README.md)); changes are recorded in [improvement/CHANGELOG.md](improvement/CHANGELOG.md).
+Feedback (👍 / 👎 with a comment, co-editing rejections) and the knowledge gaps the system detects are filed by date
+under `weekly_workflow/`. Once a week one command reports on them and, as far as you choose, learns from the feedback,
+fills the gaps and marks the website questions: see the guide, [weekly_workflow/README.md](weekly_workflow/README.md).
+Changes made by hand are recorded in [weekly_workflow/CHANGELOG.md](weekly_workflow/CHANGELOG.md).
 
 ```bash
-.venv/bin/python -m legalbot.loop report                  # weekly summary of gaps and feedback
+.venv/bin/python -m legalbot.weekly                       # weekly report (no Claude); --until learn|gaps|site goes further
 .venv/bin/python -m legalbot.train --areas tort-law --per-area 3   # automated test-and-improve round
 .venv/bin/python -m legalbot.index search "query"         # inspect retrieval without the LLM
 .venv/bin/python -m legalbot.evaluate                     # retrieval and fallback metrics on eval/evalset.yaml

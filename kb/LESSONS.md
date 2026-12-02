@@ -40,7 +40,8 @@ Added by: each round and `--learn-from`, after Opus checks the error against the
 | File | Contents |
 |---|---|
 | `eval/error_bank.jsonl` (local only) | One `"kind": "error"` line per legal error (question, what the answer said, the correct position, verdict, action taken, file changed, `ref`) and one `"kind": "feedback"` line per answer (mark, the marker's comment, its advice). Verdicts: `fix` (note corrected), `trap` (common error added), `marker_wrong` (the statute shows the answer was right; nothing changed), `none` (one-off slip), `unreviewed`. |
-| `improvement/training_runs/<run>/` | The questions, every grade (`grades.jsonl`), what changed (`changes.md`, `learned.md`), and backups of every file before it changed (`backup/`, `backup_learn/`). |
+| `weekly_workflow/training_runs/<run>/` | The questions, every grade (`grades.jsonl`), what changed (`changes.md`, `learned.md`), and, until reviewed, backups of every file before it changed (`backup/`, `backup_learn/`). |
+| `weekly_workflow/weeks/<run>/` | Weekly runs: the report, rules learned from your feedback (`[… · ref weekly <run>]`), what the re-test kept or undid. |
 | `eval/reviews/<date>-after-<n>.md` | Checkpoint reviews: recurring patterns, errors by area, retrieval gaps (wrong passages, wrong area, missing law), notes to strengthen. |
 | `eval/progress.json`, `eval/checkpoints/` | Questions marked so far, and each checkpoint's new questions and marks. |
 
@@ -51,7 +52,7 @@ number 2. Find it with:
 
     grep '"ref": "2026-11-22-1301/q05#2"' eval/error_bank.jsonl
 
-and the full answer's grade in `improvement/training_runs/2026-11-22-1301/grades.jsonl`.
+and the full answer's grade in `weekly_workflow/training_runs/2026-11-22-1301/grades.jsonl`.
 
 ## Not lessons
 

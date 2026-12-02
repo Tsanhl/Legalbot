@@ -1,14 +1,16 @@
-"""Improvement inbox: one file per item, filed by date, so fixes can be reviewed regularly.
+"""The weekly workflow's inbox: one file per item, filed by date (weekly_workflow/README.md).
 
-improvement/
-  user_feedback/<date>/<time>-<up|down>-<trace>.md     👍 / 👎 + your comment on a specific answer
-  knowledge_gaps/<date>/<time>-<reason>-<trace>.md      found by the system: no answer (low confidence),
-                                                         grounding warn/fail, authorities the answer needed but the KB lacks
-  daily_review/<date>.md                                 that day's checklist of both, rewritten as items arrive
-  pending.jsonl                                          machine queue used by `python -m legalbot.loop`
+weekly_workflow/
+  user_feedback/<date>/<time>-<up|down>-<trace>.md     your 👍 / 👎 + comment on a specific answer
+  user_feedback/<date>/<time>-draft-<outcome>-<id>.md   co-editing: a suggested revision accepted / rejected (+ why)
+  draft_feedback.jsonl                                   the same co-editing outcomes, one JSON line each
+  knowledge_gaps/<date>/<time>-<reason>-<trace>.md      found by the system: authorities the answer needed but the
+                                                         knowledge base lacks, web sources used, invalid citations
+  inbox.md                                               every item still open, rewritten whenever one arrives
 
-Every item starts with `status: open`. Change it to `fixed` (or `wontfix`) when dealt with; the daily review
-shows what is still open.
+Items with something to act on start as `status: open` (a 👎 with a comment, a rejection with a reason, a rewrite
+after accepting, a knowledge gap); the rest are `noted`. The weekly run sets `learned` (feedback) or `fixed` /
+`needs-manual` / `wontfix` (gaps); set `fixed` or `wontfix` yourself when you deal with one by hand.
 """
 from __future__ import annotations
 
@@ -24,24 +26,24 @@ NOT_IN_KB = re.compile(r"([^.\n]{0,90})\[authority not in knowledge base\]")
 
 
 def root() -> Path:
-    return config.path("review_queue")
+    return config.path("workflow")
 
 
 def _day(ts: float | None = None) -> str:
     return dt.datetime.fromtimestamp(ts or dt.datetime.now().timestamp()).date().isoformat()
 
 
-def _write(kind: str, trace: dict, tag: str, body: list[str]) -> Path:
+def _write(kind: str, trace: dict, tag: str, body: list[str], status: str = "open") -> Path:
     day = _day(float(trace.get("ts") or 0) or None)
     d = root() / kind / day
     d.mkdir(parents=True, exist_ok=True)
     t = dt.datetime.now().strftime("%H%M%S")
     p = d / f"{t}-{tag}-{trace.get('trace_id', 'x')}.md"
-    head = [f"status: open", f"trace: {trace.get('trace_id')}", f"topics: {', '.join(trace.get('topics') or []) or '-'}",
+    head = [f"status: {status}", f"trace: {trace.get('trace_id')}", f"topics: {', '.join(trace.get('topics') or []) or '-'}",
             f"intent: {trace.get('intent')}", f"confidence: {trace.get('confidence')}", "",
             "## Question", "", (trace.get("question") or "").strip(), ""]
     p.write_text("\n".join(head + body) + "\n")
-    write_daily(day)
+    write_inbox()
     return p
 
 
@@ -71,46 +73,90 @@ def record_gap(trace: dict, reason: str, details: list[str] | None = None) -> Pa
     return _write("knowledge_gaps", trace, re.sub(r"\W+", "-", reason)[:30], body)
 
 
-def record_feedback(trace: dict, rating: int, comment: str = "", category: str = "", by: str = "user") -> Path:
+def record_feedback(trace: dict, rating: int, comment: str = "", category: str = "") -> Path:
     ans = (trace.get("answer") or "").strip()
     body = [f"## Rating: {'👍 helpful' if rating > 0 else '👎 not helpful'}" + (f" ({category})" if category else ""), "",
-            f"by: {by}", "", "## Your comment" if by == "user" else "## Tester comment", "", comment.strip() or "(none)", "",
+            "## Your comment", "", comment.strip() or "(none)", "",
             "## Answer given", "", ans[:6000] + ("\n\n[…truncated]" if len(ans) > 6000 else "")]
-    return _write("user_feedback", trace, ("up" if rating > 0 else "down") + ("" if by == "user" else "-auto"), body)
+    # only a 👎 with a comment says what to change; the rest is kept as a record ("noted")
+    learnable = rating < 0 and comment.strip()
+    return _write("user_feedback", trace, "up" if rating > 0 else "down", body, "open" if learnable else "noted")
 
 
-def _items(kind: str, day: str) -> list[tuple[Path, str, str]]:
-    d = root() / kind / day
+DRAFT_OUTCOMES = {"accepted": "✅ accepted", "rejected": "❌ rejected", "dismissed": "⚠︎ dismissed (paragraph had changed)",
+                  "edited_after_accept": "✎ accepted, then changed by you"}
+
+
+def record_draft_feedback(item: dict) -> Path:
+    """Co-editing: what happened to one of the model's suggested revisions. Written next to the 👍/👎 feedback (so the
+    inbox lists it) and appended to draft_feedback.jsonl (counted and learned from by `python -m legalbot.weekly`).
+    item: outcome, suggestion_id, trace_id, question, intent, topics, request, quote, original, suggestion, reason,
+          why_rejected, after (the user's text after editing an accepted suggestion), attempt."""
+    import json
+    trace = {"trace_id": item.get("suggestion_id", "x"), "question": item.get("question", ""),
+             "topics": item.get("topics") or [], "intent": item.get("intent"), "confidence": "-"}
+    sec = lambda title, text: [f"## {title}", "", (text or "").strip()[:4000] or "(none)", ""]
+    body = [f"## Co-editing: {DRAFT_OUTCOMES.get(item['outcome'], item['outcome'])}" +
+            (f" (attempt {item['attempt']})" if item.get("attempt", 1) > 1 else ""), ""]
+    body += sec("What you asked the AI", item.get("request"))
+    if item.get("quote"):
+        body += sec("Passage you selected", item["quote"])
+    if item.get("why_rejected"):
+        body += sec("Why you rejected it", item["why_rejected"])
+    body += sec("Paragraph before", item.get("original"))
+    body += sec("AI suggestion", item.get("suggestion"))
+    body += sec("AI's reason", item.get("reason"))
+    if item.get("after") is not None:
+        body += sec("What you changed it to", item["after"])
+    body += ["## Use", "", "Patterns here (what gets rejected, what you rewrite after accepting) show where the answer style "
+             "in kb/style/ should change. This is style feedback only, never evidence for the knowledge base.", ""]
+    learnable = item.get("why_rejected") or item["outcome"] == "edited_after_accept"
+    path = _write("user_feedback", trace, "draft-" + item["outcome"].replace("_", "-"), body, "open" if learnable else "noted")
+    with (root() / "draft_feedback.jsonl").open("a") as f:
+        f.write(json.dumps({**{k: v for k, v in item.items() if k != "original"}, "ts": dt.datetime.now().timestamp(),
+                            "file": path.relative_to(root()).as_posix()}) + "\n")
+    return path
+
+
+def items(kind: str) -> list[dict]:
+    """Every item of one kind (user_feedback / knowledge_gaps), oldest first: path, status, question, text."""
     out = []
-    for p in sorted(d.glob("*.md")) if d.exists() else []:
-        lines = p.read_text(errors="ignore").splitlines()
+    for p in sorted((root() / kind).glob("*/*.md")):
+        text = p.read_text(errors="ignore")
+        lines = text.splitlines()
         status = lines[0].split(":", 1)[1].strip() if lines and lines[0].startswith("status:") else "open"
         q = next((lines[i + 2] for i, l in enumerate(lines) if l == "## Question" and i + 2 < len(lines)), "")
-        out.append((p, status, q))
+        out.append({"path": p, "status": status, "question": q, "text": text})
     return out
 
 
-def write_daily(day: str | None = None) -> Path:
-    day = day or _day()
-    fb, gaps = _items("user_feedback", day), _items("knowledge_gaps", day)
-    older_open = []
-    for kind in ("user_feedback", "knowledge_gaps"):
-        for d in sorted((root() / kind).glob("*")) if (root() / kind).exists() else []:
-            if d.name < day:
-                older_open += [(kind, p, q) for p, s, q in _items(kind, d.name) if s == "open"]
+def set_status(path: Path, status: str, note: str = "") -> None:
+    t = path.read_text()
+    path.write_text(re.sub(r"^status: [\w-]+", f"status: {status}", t, count=1)
+                    + (f"\n## {dt.date.today()}: {status}\n\n{note}\n" if note else ""))
 
-    def line(p, s, q):
-        rel = p.relative_to(root())
-        return f"- [{'x' if s != 'open' else ' '}] [{p.stem.split('-')[1]}]({rel.as_posix()}) {q[:120]}"
-    L = [f"# Daily review {day}", "",
-         f"{len(fb)} user feedback · {len(gaps)} knowledge gaps today · {len(older_open)} still open from earlier days", "",
-         "## Your feedback (👍 / 👎 with comments)", ""] + ([line(*x) for x in fb] or ["- none"]) + \
-        ["", "## Knowledge gaps the system found", ""] + ([line(*x) for x in gaps] or ["- none"]) + \
-        ["", "## Still open from earlier days", ""] + \
-        ([f"- [ ] {k}: [{p.name}]({p.relative_to(root()).as_posix()}) {q[:100]}" for k, p, q in older_open[-40:]] or ["- none"]) + \
-        ["", "Fix → set `status: fixed` in the item file → the box is ticked next time this page is rewritten.",
-         "Rebuild after adding law: `python -m legalbot.ingest.run && python -m legalbot.index build`."]
-    out = root() / "daily_review" / f"{day}.md"
+
+def open_counts() -> dict:
+    return {k: sum(x["status"] == "open" for x in items(k)) for k in ("user_feedback", "knowledge_gaps")}
+
+
+def write_inbox() -> Path:
+    """inbox.md: everything still open, newest first. The weekly run works through it; you can too."""
+    def line(x):
+        rel = x["path"].relative_to(root()).as_posix()
+        return f"- [{x['path'].parent.name}] [{x['path'].stem.split('-', 1)[1][:40]}]({rel}) {x['question'][:110]}"
+    fb = [x for x in items("user_feedback") if x["status"] == "open"][::-1]
+    gaps = items("knowledge_gaps")
+    open_gaps = [x for x in gaps if x["status"] == "open"][::-1]
+    manual = sum(x["status"] == "needs-manual" for x in gaps)
+    L = ["# Inbox: open items", "",
+         f"{len(fb)} feedback · {len(open_gaps)} knowledge gaps open · {manual} gaps need a manual download "
+         "(see gap_fixes/)", "",
+         "`python -m legalbot.weekly --until learn` learns from the feedback; `--until gaps` also fixes the gaps.", "",
+         "## Your feedback (👍 / 👎 with comments, co-editing)", ""] + ([line(x) for x in fb[:60]] or ["- none"]) + \
+        ["", "## Knowledge gaps", ""] + ([line(x) for x in open_gaps[:60]] or ["- none"]) + \
+        ([f"- … and {len(open_gaps) - 60} more"] if len(open_gaps) > 60 else [])
+    out = root() / "inbox.md"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text("\n".join(L) + "\n")
     return out

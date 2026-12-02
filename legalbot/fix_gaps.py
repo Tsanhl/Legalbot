@@ -1,18 +1,20 @@
 """Fix knowledge gaps with Claude: find missing cases/Acts in official sources, download, index, report.
 
-  python -m legalbot.fix_gaps            run on every open item in improvement/knowledge_gaps/
+  python -m legalbot.fix_gaps            run on every open item in weekly_workflow/knowledge_gaps/
+                                         (step 3 of the weekly workflow: python -m legalbot.weekly --until gaps)
   python -m legalbot.fix_gaps --dry-run  only ask Claude for sources; download nothing
 
 How it works (and why it is safe):
-  1. Collect open gap items (missing authority / no answer) from improvement/knowledge_gaps/<date>/.
+  1. Collect open gap items (missing authority / no answer) from weekly_workflow/knowledge_gaps/<date>/.
   2. Claude Code (`claude -p`, Sonnet, your Claude login) may only search the web and open pages on
      official sites. It returns a JSON list of the official URL for each missing authority. It cannot
      write files or run commands.
   3. This script downloads each URL itself (legislation.gov.uk / Find Case Law XML, EUR-Lex HTML) and
      extracts the real text with the same extractors as the Law folder; files land in
      kb/topics/<topic>/raw/<case_law|legislation>/ with `original: 'downloaded: <url>'`.
-  4. Index rebuild (only new text is embedded); report in improvement/gap_fixes/<date>-<time>.md;
-     each gap item is marked `status: fixed` or `status: needs-manual` with the reason.
+  4. Index rebuild (only new text is embedded); report in weekly_workflow/gap_fixes/<date>-<time>.md;
+     each gap item is marked `status: fixed`, `needs-manual` (with the reason) or `wontfix` (no specific
+     authority to add), so no item is sent to Claude twice.
 """
 from __future__ import annotations
 
@@ -30,6 +32,7 @@ from pathlib import Path
 import yaml
 
 from . import config
+from .obs import improve
 
 OFFICIAL = ["legislation.gov.uk", "caselaw.nationalarchives.gov.uk", "eur-lex.europa.eu", "curia.europa.eu",
             "www.bailii.org", "www.gov.uk", "www.supremecourt.uk", "hudoc.echr.coe.int", "publications.europa.eu"]
@@ -37,8 +40,8 @@ ROOT = config.ROOT
 MODEL = "opus"       # finds official sources and writes case notes
 MAX_NOTES = 12       # case notes written per run when no official copy can be downloaded
 BATCH = 20           # gap items per Claude request
-IMP = config.path("review_queue")
-STATUS = IMP / "gap_fixes" / "status.json"
+WF = config.path("workflow")
+STATUS = WF / "gap_fixes" / "status.json"
 
 
 def _status(**kw):
@@ -50,7 +53,7 @@ def _status(**kw):
 
 def open_gaps() -> list[dict]:
     items = []
-    for p in sorted((IMP / "knowledge_gaps").glob("*/*.md")):
+    for p in sorted((WF / "knowledge_gaps").glob("*/*.md")):
         t = p.read_text(errors="ignore")
         if not t.startswith("status: open"):
             continue
@@ -303,22 +306,20 @@ def write_case_note(found: dict) -> Path:
 
 
 def _mark(item_file: str, status: str, why: str):
-    p = ROOT / item_file
-    if p.exists():
-        t = p.read_text()
-        p.write_text(re.sub(r"^status: \w+", f"status: {status}", t, count=1) + f"\n## Fix attempt {dt.date.today()}\n\n{why}\n")
+    if (ROOT / item_file).exists():
+        improve.set_status(ROOT / item_file, status, why)
 
 
 def run(dry: bool = False) -> Path:
     items = open_gaps()
     _status(state="running", step="asking Claude for official sources", items=len(items))
     stamp = dt.datetime.now().strftime("%Y-%m-%d-%H%M")
-    report = IMP / "gap_fixes" / f"{stamp}.md"
+    report = WF / "gap_fixes" / f"{stamp}.md"
     L = [f"# Gap fix run {stamp}", "", f"{len(items)} open knowledge-gap items.", ""]
     if not items:
         L.append("Nothing to fix.")
     else:
-        found, seen_names = [], set()
+        found, seen_names, asked = [], set(), []
         for b in range(0, len(items), BATCH):   # small batches: better answers, and a failure loses one batch only
             _status(step=f"asking Claude for official sources ({b + 1}-{min(b + BATCH, len(items))} of {len(items)})")
             try:
@@ -328,6 +329,7 @@ def run(dry: bool = False) -> Path:
                 if "limit" in str(e).lower():
                     break
                 continue
+            asked += [it["file"] for it in items[b: b + BATCH]]
             for f in got:
                 key = re.sub(r"\W+", " ", str(f.get("authority", "")).lower()).strip()
                 if key and key not in seen_names:
@@ -382,6 +384,8 @@ def run(dry: bool = False) -> Path:
                 _mark(it["file"], "fixed", "Added: " + "; ".join(x for _, x in res))
             elif res:
                 _mark(it["file"], "needs-manual", "\n".join(f"- {k}: {x}" for k, x in res))
+            elif it["file"] in asked and not dry:
+                _mark(it["file"], "wontfix", "Claude found no specific case or Act to add for this item.")
         if added and not dry:
             _status(step="rebuilding index")
             from .retrieval.engine import RetrievalEngine
@@ -389,8 +393,7 @@ def run(dry: bool = False) -> Path:
             L += ["", "Index rebuilt. Restart the chat server (or it reloads on next start) to use the new sources."]
     report.parent.mkdir(parents=True, exist_ok=True)
     report.write_text("\n".join(L) + "\n")
-    from .obs.improve import write_daily
-    write_daily()
+    improve.write_inbox()
     _status(state="done", step="finished", report=str(report.relative_to(ROOT)))
     return report
 

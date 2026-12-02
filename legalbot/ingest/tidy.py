@@ -13,7 +13,6 @@ from __future__ import annotations
 import argparse
 import re
 from collections import Counter
-from pathlib import Path
 
 PAGE_HEAD = re.compile(r"^## pp?\. [\d-]+\s*$", re.M)
 BOILER = [

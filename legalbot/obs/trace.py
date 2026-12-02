@@ -1,9 +1,8 @@
-"""Debug logging + issue filing + review queue (the knowledge-update loop).
+"""Debug logging + issue filing (weekly_workflow/debug/, see its playbook.md).
 
-debug/logs/YYYY-MM-DD.jsonl     one trace per turn: rewrite, intent, BM25 tokens/scores,
-                                 vector distances, fusion, rerank, validation, latency
-debug/issues/<date>-<FM>-<slug>/ issue.md + trace.json  (one folder per reported issue)
-review_queue/pending.jsonl       unanswered / low-confidence / thumbs-down turns
+logs/YYYY-MM-DD.jsonl            one trace per turn: rewrite, intent, BM25 tokens/scores,
+                                 vector distances, fusion, rerank, validation, latency, answer
+issues/<date>-<FM>-<slug>/       issue.md + trace.json  (one folder per ⚑ report)
 """
 from __future__ import annotations
 
@@ -90,7 +89,7 @@ def file_issue(trace_id: str, failure_mode: str, note: str, expected_source: str
 - Missing tokens (not in any section): `{ret.get('bm25', {}).get('missing_tokens')}`
 - Top fused: {json.dumps([f.get('id') for f in ret.get('fused', [])[:5]])}
 
-## Diagnosis (follow debug/playbook.md: retrieval -> prompt context -> LLM wording)
+## Diagnosis (follow weekly_workflow/debug/playbook.md: retrieval -> prompt context -> LLM wording)
 -
 
 ## Fix applied
@@ -102,11 +101,3 @@ def file_issue(trace_id: str, failure_mode: str, note: str, expected_source: str
 """)
     return folder
 
-
-def enqueue_review(trace: dict, reason: str) -> None:
-    q = config.path("review_queue")
-    q.mkdir(parents=True, exist_ok=True)
-    with open(q / "pending.jsonl", "a") as f:
-        f.write(json.dumps({"trace_id": trace["trace_id"], "ts": trace["ts"], "reason": reason,
-                            "question": trace["question"], "rewritten_query": trace.get("rewritten_query"),
-                            "topics": trace.get("topics"), "confidence": trace.get("confidence")}) + "\n")

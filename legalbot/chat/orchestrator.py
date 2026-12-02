@@ -16,17 +16,13 @@ from .. import config
 from ..guard.validation import validate
 from ..llm.prompts import build_system, build_user
 from ..llm.providers import RESET
-from ..obs.trace import enqueue_review, new_trace_id, write_trace
+from ..obs.trace import new_trace_id, write_trace
 from ..obs import improve
 from ..rpc import legalbot_pb2 as pb
 from ..rpc import legalbot_pb2_grpc as rpc
 from .conversation_store import ConversationStore
 
 Send = Callable[[dict], Awaitable[None]]
-
-OUT_OF_SCOPE = ("This assistant answers questions from your law knowledge base (cases, legislation, journals, "
-                "lecture notes). Your message doesn't look like a legal question — could you rephrase it?")
-
 
 class Orchestrator:
     def __init__(self, store: ConversationStore):
@@ -74,9 +70,8 @@ class Orchestrator:
 
         # 2. Retrieval (skipped for non-legal chat) ----------------------------
         if qp.intent == "out_of_scope":
-            sources, rr_conf = [], 0.0
             trace.update(confidence=0.0, sources=[])
-            return await self._generate(sid, trace, text, qp, history, sources, send, provider, model, settings,
+            return await self._generate(sid, trace, text, qp, history, [], send, provider, model, settings,
                                         strict, mode="chat", rr_conf=0.0)
         await send({"type": "status", "stage": "retrieving"})
         t1 = time.time()
@@ -109,8 +104,6 @@ class Orchestrator:
             mode = "web" if web_ok else "hybrid"
         if mode == "kb" and not strict and web_ok:
             mode = "kb_web"   # documents first; Claude may look up what they don't cover
-        if mode not in ("kb", "kb_web"):
-            enqueue_review(trace, f"answered_{mode}")
         return await self._generate(sid, trace, text, qp, history, sources, send, provider, model, settings,
                                     strict, mode=mode, rr_conf=rr.confidence)
 
@@ -189,11 +182,7 @@ class Orchestrator:
         # Found there -> accepted. Not found anywhere -> marked ⚠︎ in the text and listed for checking.
         unverified, in_kb = [], []
         try:
-            for name in (v.get("unsupported_authorities") or [])[:10]:
-                r = await self.retrieval.Retrieve(pb.RetrieveRequest(query=name, top_k=3))
-                hay = " ".join((x.title + " " + x.content).lower() for x in r.sources)
-                toks = [t for t in _re.findall(r"[a-z]{4,}|\d{4}", name.lower()) if t not in {"with", "from"}]
-                (in_kb if toks and sum(t in hay for t in toks) >= max(1, (len(toks) + 1) // 2) else unverified).append(name)
+            in_kb, unverified = await self.check_authorities(v.get("unsupported_authorities") or [])
             if unverified:
                 for name in unverified:
                     answer = answer.replace(name, f"{name} ⚠︎")
@@ -219,9 +208,7 @@ class Orchestrator:
         trace["support"] = support
         trace.update(answer=answer, validation=v, validation_verdict=v["verdict"], fallback=fallback,
                      total_ms=int((time.time() - trace["ts"]) * 1000))
-        if v["verdict"] == "fail":
-            enqueue_review(trace, "validation_fail")
-        try:  # improvement inbox: ONE item per answer, only when there is something specific to add
+        try:  # knowledge-gap item: ONE per answer, only when there is something specific to add
             if not fallback:
                 trace.setdefault("sources", [{"label": s["label"], "id": s["id"]} for s in sources])
                 details = improve.missing_authorities(original) + [f"unverified: {x}" for x in unverified]
@@ -242,6 +229,35 @@ class Orchestrator:
                     "mode": mode, "support": support,
                     "fallback": fallback, "answer": answer if (fallback or answer != original) else None,
                     "timings_ms": trace["timings_ms"], "total_ms": trace["total_ms"]})
+
+
+    async def check_authorities(self, names: list[str]) -> tuple[list[str], list[str]]:
+        """Look up each case / Act not found in the answer's own sources in the WHOLE knowledge base.
+        Returns (found elsewhere in the KB, not found anywhere)."""
+        in_kb, unverified = [], []
+        for name in names[:10]:
+            r = await self.retrieval.Retrieve(pb.RetrieveRequest(query=name, top_k=3))
+            hit = any(_names_match(name, (x.title + " " + x.content).lower()) for x in r.sources)
+            (in_kb if hit else unverified).append(name)
+        return in_kb, unverified
+
+
+_GENERIC = {"with", "from", "limited", "secretary", "state", "justice", "commission", "council", "home", "department",
+            "attorney", "general", "regina", "crown", "court", "others", "another"}
+
+
+def _names_match(name: str, passage: str) -> bool:
+    """Is this authority named in this ONE passage? A case "A v B" needs the leading name of each side ("Hartwell v
+    Pemberton" is not confirmed by "AG v Hartwell"; "Montgomery v Lanarkshire Health Board" is by "Montgomery v
+    Lanarkshire HB"). Anything else (an Act, "Re MB") needs all its words but one, or all of a short name."""
+    toks = lambda s: [t for t in _re.findall(r"[a-z]{4,}|\d{4}", s.lower()) if t not in _GENERIC]
+    sides = _re.split(r"\s+v\.?\s+", name, maxsplit=1)
+    if len(sides) == 2:
+        leads = [t[0] for t in map(toks, sides) if t]
+        return bool(leads) and all(t in passage for t in leads)
+    t = toks(name)
+    need = len(t) if len(t) <= 3 else len(t) - 1
+    return bool(t) and sum(w in passage for w in t) >= need
 
 
 def _src(s) -> dict:

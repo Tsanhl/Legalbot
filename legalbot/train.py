@@ -8,9 +8,9 @@ One round (through your Claude login: Sonnet writes the questions and the bot an
 every answer for quality and legal accuracy against eval/marking_guide.md and writes the rules):
   1. ASK       a tester writes realistic questions (essay / problem question / everyday, mixed difficulty) for
                each area, and asks the real bot through the normal pipeline (retrieval -> prompt -> LLM -> checks).
-  2. LOG       the tester grades every answer against a fixed checklist; the grade is saved exactly like a
-               user's 👍/👎 (improvement/user_feedback/<date>/, marked `by: auto-tester`); missing law is filed
-               in improvement/knowledge_gaps/ for the gap fixer.
+  2. LOG       the tester grades every answer against a fixed checklist; the grade is saved as a 👍/👎 on the
+               tester's own chat session and in grades.jsonl; missing law is filed in weekly_workflow/knowledge_gaps/
+               for the gap fixer.
   3. FIX       instruction problems become short rules, routed to the right file:
                  one area only               -> kb/topics/<area>/style.md
                  two or more areas / general -> kb/style/<essay|problem_question|general|common>.md
@@ -19,7 +19,7 @@ every answer for quality and legal accuracy against eval/marking_guide.md and wr
   4. VALIDATE  questions that scored low are asked again; a file whose change made scores worse is restored.
                Retrieval metrics (eval/evalset.yaml) are measured before and after.
   5. RETRIEVAL missing cases / Acts are downloaded from official sources (legalbot.fix_gaps) and indexed.
-  6. REPORT    improvement/training_runs/<date>-<time>/summary.md: scores, every change, and questions for you.
+  6. REPORT    weekly_workflow/training_runs/<date>-<time>/summary.md: scores, every change, and questions for you.
 
 Nothing is committed or pushed; review summary.md and changes.md, then commit what you want to keep.
 """
@@ -30,7 +30,6 @@ import asyncio
 import datetime as dt
 import json
 import re
-import shutil
 import socket
 import subprocess
 import sys
@@ -257,19 +256,15 @@ no rule would fix. No issues if the answer is good."""
     return g
 
 
-def log_feedback(store, q: dict, res: dict, g: dict) -> str | None:
+def log_feedback(store, q: dict, res: dict, g: dict) -> None:
+    """The grade becomes a 👍/👎 on the tester's session; missing law becomes a knowledge-gap item for fix_gaps."""
     rating = 1 if g["overall"] >= 4 else -1
     kinds = sorted({i.get("kind", "") for i in g.get("issues") or []} - {""})
     if res.get("message_id") and res.get("session_id"):
         store.add_feedback(res["message_id"], res["session_id"], rating, ",".join(kinds), g.get("comment", ""))
-    if not res["trace"]:
-        return None
-    p = improve.record_feedback(res["trace"], rating, f"[{g['overall']:.0f}/5] {g.get('comment', '')}",
-                                ",".join(kinds), by=f"auto-tester ({TESTER_MODEL})")
     missing = [m for i in g.get("issues") or [] if i.get("kind") == "missing_law" for m in i.get("missing") or []]
-    if missing:
+    if missing and res["trace"]:
         improve.record_gap(res["trace"], "tester: missing law", missing)
-    return str(p.relative_to(ROOT))
 
 
 # ------------------------------------------------------------------ 3. fix
@@ -708,7 +703,7 @@ async def run(a) -> Path:
     from .chat.orchestrator import Orchestrator
 
     stamp = dt.datetime.now().strftime("%Y-%m-%d-%H%M")
-    out = config.path("review_queue") / "training_runs" / stamp
+    out = config.path("workflow") / "training_runs" / stamp
     out.mkdir(parents=True, exist_ok=True)
     backup = out / "backup"
     log = (out / "log.txt").open("a")
@@ -778,11 +773,11 @@ async def run(a) -> Path:
                 say("usage limit reached: stopping; the answers marked so far are kept")
                 break
             continue
-        fb = log_feedback(store, q, res, g)
+        log_feedback(store, q, res, g)
         say(f"  {g['overall']:.0f}/5 in {res['seconds']}s — {g.get('comment', '')[:160]}")
         results.append({"q": q, "answer": res["answer"], "trace_id": res["trace"].get("trace_id"), "bot_model": a.bot_model,
                         "routed": res["trace"].get("topics"), "mode": res["trace"].get("answer_mode"),
-                        "grade": g, "feedback_file": fb})
+                        "grade": g})
     with (out / "grades.jsonl").open("w") as f:
         for r in results:
             f.write(json.dumps({k: v for k, v in r.items() if k != "answer"}, ensure_ascii=False) + "\n")
@@ -1087,7 +1082,7 @@ def learn_rules(results: list[dict], backup: Path, say=print, run_id: str = "") 
     return changes, alias_changes, issues
 
 
-def learn_from(run_dir: str, rules: bool = True) -> Path:
+def learn_from(run_dir: str, rules: bool = True) -> tuple[Path, dict]:
     """Turn an earlier run's marked errors into note fixes / common-error lines, without re-asking anything."""
     d = Path(run_dir) if Path(run_dir).is_absolute() else ROOT / run_dir
     results = [json.loads(l) for l in (d / "grades.jsonl").read_text().splitlines() if l.strip()]
@@ -1113,10 +1108,9 @@ def learn_from(run_dir: str, rules: bool = True) -> Path:
     rep = d / "learned.md"
     rep.write_text("\n".join(L) + "\n")
     print(f"report: {rep.relative_to(ROOT)}")
-    return rep
+    return rep, changes
 
 
-BENCHMARK = ROOT / "eval" / "benchmark"          # fixed 24 questions for a manual like-for-like check (--replay)
 PROGRESS = ROOT / "eval" / "progress.json"       # questions marked so far, checkpoint results
 
 
@@ -1131,7 +1125,7 @@ def _avg(run_dir: Path) -> tuple[int, float, float]:
 
 def _round_areas(n: int) -> list[str]:
     """Half the weakest areas in recent runs, half the areas tested least recently."""
-    runs = sorted((config.path("review_queue") / "training_runs").glob("*/grades.jsonl"))
+    runs = sorted((config.path("workflow") / "training_runs").glob("*/grades.jsonl"))
     weak = weakest_areas([str(r.parent) for r in runs[-4:]], n // 2) if runs else []
     last: dict[str, str] = {}
     for g in runs:
@@ -1312,9 +1306,10 @@ async def checkpoint(a, runs: list[str], label: str, prog: dict) -> bool:
     return not LIMIT_HIT
 
 
-def learn_site(limit: int = 30) -> Path | None:
+def learn_site(limit: int = 30, learn: bool = True) -> Path | None:
     """Questions people asked on the website (not the auto-tester) are marked by Opus and learned from like a
-    training round: every error logged, notes fixed, warnings and rules added."""
+    training round: every error logged, notes fixed, warnings and rules added. learn=False: mark only (the weekly
+    workflow learns itself, so it can re-test the new rules)."""
     prog = json.loads(PROGRESS.read_text()) if PROGRESS.exists() else {"marked": 0, "checkpoints": []}
     done = set(prog.get("site_done", []))
     todo = []
@@ -1331,7 +1326,7 @@ def learn_site(limit: int = 30) -> Path | None:
     todo = todo[-limit:]
     if not todo:
         return None
-    out = config.path("review_queue") / "training_runs" / f"{dt.datetime.now():%Y-%m-%d-%H%M}-site"
+    out = config.path("workflow") / "training_runs" / f"{dt.datetime.now():%Y-%m-%d-%H%M}-site"
     out.mkdir(parents=True, exist_ok=True)
     rows, qs = [], []
     for i, t in enumerate(todo, 1):
@@ -1354,7 +1349,7 @@ def learn_site(limit: int = 30) -> Path | None:
     prog["site_done"] = sorted(done)
     PROGRESS.parent.mkdir(parents=True, exist_ok=True)
     PROGRESS.write_text(json.dumps(prog, indent=1))
-    if rows and not LIMIT_HIT:
+    if rows and not LIMIT_HIT and learn:
         learn_from(str(out))
     return out
 

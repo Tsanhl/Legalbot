@@ -6,10 +6,9 @@ import json
 import logging
 import os
 import re
-from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -18,7 +17,9 @@ from ..obs import improve
 from ..kb import load_manifests
 from ..obs import trace as obs
 from .conversation_store import ConversationStore
+from .draft_store import DraftStore, word_count
 from .orchestrator import Orchestrator
+from .reviser import Reviser
 
 log = logging.getLogger("legalbot.chat")
 FRONTEND = config.ROOT / "frontend"
@@ -26,7 +27,12 @@ SECRETS = config.ROOT / "data" / "secrets.json"
 
 app = FastAPI(title="Legal bot")
 store = ConversationStore(config.path("db"))
+drafts = DraftStore(config.path("db"))
+DRAFT_SUBS: dict[str, set] = {}   # draft_id -> send() of every socket that has the draft open
+MAX_BLOCK_CHARS = 20000
 orch: Orchestrator | None = None
+reviser: Reviser | None = None
+REVISE_TASKS: dict[str, asyncio.Task] = {}   # draft_id -> the model's revision in progress (one at a time)
 SETTINGS: dict = {"provider": config.load()["llm"]["default_provider"], "strict": False, "models": {}, "api_keys": {}}
 # Public mode (a shared website): every visitor brings their own API key, kept in their browser; chats are per visitor;
 # no server-wide settings, no Claude/Codex logins, no gap-fixing jobs, logs only of your own questions.
@@ -77,8 +83,9 @@ _load_secrets()
 
 @app.on_event("startup")
 async def _startup():
-    global orch
+    global orch, reviser
     orch = Orchestrator(store)
+    reviser = Reviser(orch, drafts, store)
 
 
 # ------------------------------------------------------------------ WebSocket
@@ -93,6 +100,7 @@ async def ws_chat(ws: WebSocket):
             await ws.send_text(json.dumps(ev, default=str))
 
     user_id = uid_of(ws)
+    opened: set[str] = set()
 
     async def run(msg):
         try:
@@ -130,9 +138,187 @@ async def ws_chat(ws: WebSocket):
                 task = asyncio.create_task(run(msg))
             elif kind == "stop" and task and not task.done():
                 task.cancel()
+            elif kind and kind.startswith(("draft_", "block_", "suggestion_")):
+                # draft edits never wait for an answer that is still streaming
+                await handle_draft(msg, user_id, send, opened)
     except WebSocketDisconnect:
         if task and not task.done():
             task.cancel()
+    finally:
+        for did in opened:
+            DRAFT_SUBS.get(did, set()).discard(send)
+
+
+# ------------------------------------------------------------------ drafts (live co-editing, docs/CO_EDITING.md)
+async def broadcast(draft_id: str, ev: dict):
+    for s in list(DRAFT_SUBS.get(draft_id, ())):
+        try:
+            await s(ev)
+        except Exception:
+            DRAFT_SUBS[draft_id].discard(s)
+
+
+async def handle_draft(msg: dict, user_id: str, send, opened: set[str]):   # noqa: C901 (one branch per message type)
+    kind, did = msg.get("type"), str(msg.get("draft_id") or "")
+    if not drafts.owns(did, user_id):
+        return await send({"type": "draft_error", "draft_id": did, "message": "draft not found"})
+    req = msg.get("req_id")
+    if kind == "draft_open":
+        DRAFT_SUBS.setdefault(did, set()).add(send)
+        opened.add(did)
+        return await send({"type": "draft_state", **drafts.state(did)})
+    if kind == "draft_close":
+        DRAFT_SUBS.get(did, set()).discard(send)
+        opened.discard(did)
+        return
+    words = lambda: word_count(drafts.blocks(did))
+    if kind == "block_edit":
+        text = str(msg.get("text") or "")[:MAX_BLOCK_CHARS]
+        res, block, seq = drafts.edit_block(did, str(msg.get("block_id")), int(msg.get("base_rev") or 0), text)
+        if res == "ok":
+            await broadcast(did, {"type": "block_updated", "draft_id": did, "block": block, "seq": seq,
+                                  "words": words(), "req_id": req})
+            for sg in drafts.mark_stale(did, block["block_id"]):   # the model's suggestion was for the old text
+                await broadcast(did, {"type": "suggestion", "draft_id": did, "suggestion": sg})
+            accepted = drafts.claim_edit_after_accept(did, block["block_id"])
+            if accepted:   # you rewrote text you had accepted: log what you ended up with, once you have finished typing
+                asyncio.create_task(_log_after_edit(accepted))
+            return
+        if res == "conflict":
+            return await send({"type": "edit_conflict", "draft_id": did, "block": block, "req_id": req})
+        return await send({"type": "draft_state", **drafts.state(did)})
+    if kind == "block_insert":
+        block, seq = drafts.insert_block(did, msg.get("after_block_id"), str(msg.get("text") or "")[:MAX_BLOCK_CHARS])
+        return await broadcast(did, {"type": "block_inserted", "draft_id": did, "block": block, "seq": seq,
+                                     "after_block_id": msg.get("after_block_id"), "words": words(), "req_id": req})
+    if kind == "block_delete":
+        bid = str(msg.get("block_id"))
+        seq = drafts.delete_block(did, bid)
+        if seq is not None:
+            for sg in drafts.mark_stale(did, bid):
+                drafts.reject_suggestion(sg["id"])
+                await broadcast(did, {"type": "suggestion", "draft_id": did, "suggestion": drafts.suggestion(sg["id"])})
+            return await broadcast(did, {"type": "block_deleted", "draft_id": did, "block_id": bid,
+                                         "seq": seq, "words": words(), "req_id": req})
+        return
+    if kind == "draft_revise":
+        comment = str(msg.get("comment") or "").strip()[:2000]
+        if not comment:
+            return await send({"type": "draft_error", "draft_id": did, "message": "Say what the AI should change."})
+        return await start_revise(did, msg, user_id, send, [str(x) for x in (msg.get("block_ids") or [])], comment,
+                                  str(msg.get("quote") or "")[:2000])
+    if kind == "draft_revise_stop":
+        t = REVISE_TASKS.get(did)
+        if t and not t.done():
+            t.cancel()
+        return
+    if kind in ("suggestion_accept", "suggestion_reject"):
+        sid = str(msg.get("suggestion_id") or "")
+        sg = drafts.suggestion(sid)
+        if not sg or sg["draft_id"] != did:
+            return await send({"type": "draft_error", "draft_id": did, "message": "suggestion not found"})
+        if kind == "suggestion_reject":
+            reason = str(msg.get("reason") or "").strip()[:2000]
+            was_stale = sg["status"] == "stale"
+            if not drafts.reject_suggestion(sid, reason):
+                return
+            await broadcast(did, {"type": "suggestion", "draft_id": did, "suggestion": drafts.suggestion(sid)})
+            if sg["status"] != "streaming":
+                await log_outcome(drafts.suggestion(sid), "dismissed" if was_stale else "rejected")
+            if msg.get("retry"):   # try again: same request, plus the rejected text and why
+                await start_revise(did, msg, user_id, send, [sg["block_id"]], sg["comment"], sg["quote"] or "",
+                                   # a stale one was not wrong, only outdated: retry on the new text without it
+                                   previous={"id": sid, "text": "" if was_stale and not reason else sg["new_text"], "reason": reason})
+            return
+        res, events = drafts.accept_suggestion(sid, force=bool(msg.get("force")))
+        for ev in events:
+            if ev[0] == "updated":
+                await broadcast(did, {"type": "block_updated", "draft_id": did, "block": ev[1], "seq": ev[2]})
+            elif ev[0] == "inserted":
+                await broadcast(did, {"type": "block_inserted", "draft_id": did, "block": ev[1], "after_block_id": ev[2], "seq": ev[3]})
+            elif ev[0] == "deleted":
+                await broadcast(did, {"type": "block_deleted", "draft_id": did, "block_id": sg["block_id"], "seq": ev[2]})
+            elif ev[0] == "stale":
+                await broadcast(did, {"type": "suggestion", "draft_id": did, "suggestion": ev[1]})
+        await broadcast(did, {"type": "suggestion", "draft_id": did, "suggestion": drafts.suggestion(sid), "words": words()})
+        if res == "ok":
+            await log_outcome(drafts.suggestion(sid), "accepted")
+
+
+async def start_revise(did: str, msg: dict, user_id: str, send, block_ids: list[str], comment: str, quote: str,
+                       previous: dict | None = None):
+    """The model revises the given block(s); its text arrives as suggestions, never straight into the draft."""
+    t = REVISE_TASKS.get(did)
+    if t and not t.done():
+        return await send({"type": "draft_error", "draft_id": did, "message": "The AI is still revising: wait or press Stop."})
+    st = turn_settings(msg)
+    if PUBLIC:
+        if st["provider"] == "anthropic" and not st["api_keys"].get("anthropic"):
+            return await send({"type": "draft_error", "draft_id": did, "message": "Add your Claude API key in ☰ → Model settings."})
+        if not _rate_ok(user_id):
+            return await send({"type": "draft_error", "draft_id": did, "message": "Hourly limit reached on this public site."})
+    opts = {**(msg.get("options") or {}), "provider": st["provider"]}
+    REVISE_TASKS[did] = asyncio.create_task(reviser.revise(
+        did, block_ids, comment, quote, st, opts, lambda ev: broadcast(did, ev), previous=previous))
+
+
+EDIT_SETTLE_SEC = 45
+
+
+async def _log_after_edit(sg: dict):
+    await asyncio.sleep(EDIT_SETTLE_SEC)
+    b = next((x for x in drafts.blocks(sg["draft_id"]) if x["block_id"] == sg["block_id"]), None)
+    await log_outcome(sg, "edited_after_accept", after=b["text"] if b else "(paragraph deleted)")
+
+
+async def log_outcome(sg: dict, outcome: str, after: str | None = None):
+    """Co-editing feedback -> weekly_workflow/ (inbox + weekly learn step). Never breaks the editing itself."""
+    try:
+        meta = drafts.meta(sg["draft_id"])
+        attempt, parent = 1, sg.get("parent_id")
+        while parent and attempt < 20:
+            attempt += 1
+            parent = (drafts.suggestion(parent) or {}).get("parent_id")
+        msg = store.get_message(meta["message_id"]) or {"meta": {}}
+        item = {"outcome": outcome, "suggestion_id": sg["id"], "draft_id": sg["draft_id"],
+                "trace_id": msg["meta"].get("trace_id", ""),
+                "question": reviser.question(meta["session_id"], meta["message_id"]), "intent": meta.get("intent"),
+                "topics": sorted({x["id"].split("/")[0] for x in meta["sources"] if "/" in x["id"]}),
+                "request": sg["comment"], "quote": sg.get("quote") or "", "original": sg.get("original") or "",
+                "suggestion": sg["new_text"], "reason": sg["reason"], "why_rejected": sg.get("feedback") or "",
+                "after": after, "attempt": attempt}
+        await asyncio.to_thread(improve.record_draft_feedback, item)
+    except Exception:
+        log.exception("could not log co-editing feedback")
+
+
+class DraftIn(BaseModel):
+    message_id: str
+
+
+@app.post("/api/drafts")
+def create_draft(body: DraftIn, request: Request):
+    """Open an answer as a live draft (returns the existing draft if it was opened before)."""
+    uid = uid_of(request)
+    m = store.get_message(body.message_id)
+    if not m or m["role"] != "assistant" or not store.owns(m["session_id"], uid):
+        raise HTTPException(404)
+    return drafts.state(drafts.create_from_message(m, uid, reviser.question(m["session_id"], m["id"])))
+
+
+@app.get("/api/drafts/{did}/markdown")
+def draft_markdown(did: str, request: Request):
+    if not drafts.owns(did, uid_of(request)):
+        raise HTTPException(404)
+    return PlainTextResponse(drafts.to_markdown(did), media_type="text/markdown")
+
+
+@app.get("/api/sessions/{sid}/drafts")
+def session_drafts(sid: str, request: Request):
+    uid = uid_of(request)
+    if not store.owns(sid, uid):
+        raise HTTPException(404)
+    return drafts.for_session(sid, uid)
 
 
 # ------------------------------------------------------------------ REST
@@ -150,6 +336,8 @@ def session(sid: str, request: Request):
 
 @app.delete("/api/sessions/{sid}")
 def delete_session(sid: str, request: Request):
+    if store.owns(sid, uid_of(request)):
+        drafts.delete_for_session(sid)
     store.delete_session(sid, uid_of(request))
     return {"ok": True}
 
@@ -182,8 +370,6 @@ def feedback(fb: Feedback, request: Request):
     t = obs.find_trace(tid) if tid else None
     path = None
     if t:
-        if fb.rating < 0:
-            obs.enqueue_review(t, f"thumbs_down:{fb.category}")
         path = improve.record_feedback(t, fb.rating, fb.comment or "", fb.category or "")
     return {"ok": True, "saved": str(path.relative_to(config.ROOT)) if path else None}
 
@@ -201,7 +387,7 @@ def fix_gaps_start():
     p = FIX_JOB["proc"]
     if p is not None and p.poll() is None:
         return {"started": False, "message": "already running"}
-    log = config.path("review_queue") / "gap_fixes" / "last_run.log"
+    log = config.path("workflow") / "gap_fixes" / "last_run.log"
     log.parent.mkdir(parents=True, exist_ok=True)
     FIX_JOB["proc"] = subprocess.Popen([sys.executable, "-m", "legalbot.fix_gaps"], cwd=config.ROOT,
                                        stdout=open(log, "w"), stderr=subprocess.STDOUT)
@@ -265,7 +451,7 @@ def status():
         "settings": ({"provider": "anthropic", "strict": False, "models": {}, "keys_set": []} if PUBLIC else
                      {**{k: v for k, v in SETTINGS.items() if k != "api_keys"},
                       "keys_set": [k for k, v in SETTINGS["api_keys"].items() if v]}),
-        "review_queue": _count(config.path("review_queue") / "pending.jsonl"),
+        "open_items": improve.open_counts(),
     }
 
 
@@ -295,10 +481,6 @@ def set_settings(s: SettingsIn):
             SECRETS.write_text(json.dumps({k: v for k, v in SETTINGS["api_keys"].items() if v}))
             os.chmod(SECRETS, 0o600)
     return {"ok": True}
-
-
-def _count(p: Path) -> int:
-    return sum(1 for _ in p.open()) if p.exists() else 0
 
 
 app.mount("/static", StaticFiles(directory=FRONTEND), name="static")

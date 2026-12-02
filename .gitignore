@@ -7,13 +7,14 @@ __pycache__/
 
 # --- private: generated data, chat history, saved API keys, logs ---
 data/
-debug/logs/
-debug/issues/
 eval/runs/
-improvement/*
-!improvement/README.md
-!improvement/CHANGELOG.md
-review_queue/
+# weekly workflow: only the guide, the changelog and the debug playbook are public
+weekly_workflow/*
+!weekly_workflow/README.md
+!weekly_workflow/CHANGELOG.md
+!weekly_workflow/debug/
+weekly_workflow/debug/*
+!weekly_workflow/debug/playbook.md
 
 # --- private: personal data and your marked work ---
 kb/feedback/

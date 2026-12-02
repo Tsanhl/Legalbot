@@ -1,10 +1,7 @@
 .venv/
 data/
-debug/logs/
-debug/issues/
 eval/runs/
-improvement/*
-!improvement/README.md
+weekly_workflow/
 kb/topics/*/raw/
 kb/feedback/
 kb/questions/
