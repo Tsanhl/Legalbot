@@ -46,7 +46,8 @@ kb/
   feedback/                       extracted assessment feedback (shapes prompts; NOT retrieved as evidence)
   synonyms.yaml                   BM25 alias groups (FM1 fix)
 eval/evalset.yaml                 core / paraphrase / negative cases
-weekly_workflow/                  user_feedback/ + knowledge_gaps/ (by date), inbox.md, weeks/, training_runs/, gap_fixes/
+weekly_workflow/                  user_feedback/ + knowledge_gaps/ (by date), inbox.md, weeks/, training_runs/
+logging/                          LOG.md (every gap fix + index update: date | issue | fixed/unfixed) + gap_fixes/ reports
 weekly_workflow/debug/            logs/ (one trace per answer), issues/, playbook.md
 ```
 

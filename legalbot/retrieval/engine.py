@@ -37,7 +37,23 @@ class RetrievalEngine:
     # ------------------------------------------------------------------ build
     def build(self, only=None) -> dict:
         """Full rebuild from kb/ (raw + notes). Write-then-swap so a failed build keeps the old index.
-        `only`: optional filter on sections (used for the shareable public index)."""
+        `only`: optional filter on sections (used for the shareable public index).
+        Every build adds a row to logging/LOG.md (fixed, or unfixed with the error)."""
+        from ..obs import worklog
+        name = f"index update ({self.idx_dir.name})"
+        try:
+            stats = self._build(only)
+        except Exception as e:
+            worklog.log("index", name, False, f"build failed, old index kept: {type(e).__name__}: {str(e)[:200]}")
+            raise
+        if stats.get("vector_error"):
+            worklog.log("index", name, False, f"{stats['sections']} sections; vector part failed (keyword search only): "
+                                              f"{stats['vector_error'][:200]}")
+        else:
+            worklog.log("index", name, True, f"{stats['sections']:,} sections, {stats['chunks']:,} chunks, {stats['seconds']} s")
+        return stats
+
+    def _build(self, only=None) -> dict:
         t0 = time.time()
         sections = load_sections(self.kb_root)
         if only:

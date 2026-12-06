@@ -316,7 +316,7 @@ async function fixStatus() {
   if (s.running) setTimeout(fixStatus, 5000);
 }
 $("#fix-gaps").onclick = async () => {
-  if (!confirm("Claude (Sonnet, your Claude login) will look up the missing cases/Acts on official sites, download them into the knowledge base and write a report in weekly_workflow/gap_fixes/. This uses your Claude plan's usage. Continue?")) return;
+  if (!confirm("Claude (Sonnet, your Claude login) will look up the missing cases/Acts on official sites, download them into the knowledge base and write a report in logging/gap_fixes/ (every fix is also listed in logging/LOG.md). This uses your Claude plan's usage. Continue?")) return;
   await api("/api/fix-gaps", "POST");
   fixStatus();
 };

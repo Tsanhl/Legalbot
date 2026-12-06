@@ -151,7 +151,7 @@ def write_inbox() -> Path:
     manual = sum(x["status"] == "needs-manual" for x in gaps)
     L = ["# Inbox: open items", "",
          f"{len(fb)} feedback · {len(open_gaps)} knowledge gaps open · {manual} gaps need a manual download "
-         "(see gap_fixes/)", "",
+         "(see logging/gap_fixes/ and logging/LOG.md)", "",
          "`python -m legalbot.weekly --until learn` learns from the feedback; `--until gaps` also fixes the gaps.", "",
          "## Your feedback (👍 / 👎 with comments, co-editing)", ""] + ([line(x) for x in fb[:60]] or ["- none"]) + \
         ["", "## Knowledge gaps", ""] + ([line(x) for x in open_gaps[:60]] or ["- none"]) + \

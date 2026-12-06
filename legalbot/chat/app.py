@@ -387,7 +387,7 @@ def fix_gaps_start():
     p = FIX_JOB["proc"]
     if p is not None and p.poll() is None:
         return {"started": False, "message": "already running"}
-    log = config.path("workflow") / "gap_fixes" / "last_run.log"
+    log = config.path("logging") / "gap_fixes" / "last_run.log"
     log.parent.mkdir(parents=True, exist_ok=True)
     FIX_JOB["proc"] = subprocess.Popen([sys.executable, "-m", "legalbot.fix_gaps"], cwd=config.ROOT,
                                        stdout=open(log, "w"), stderr=subprocess.STDOUT)
@@ -396,8 +396,7 @@ def fix_gaps_start():
 
 @app.get("/api/fix-gaps")
 def fix_gaps_status():
-    from ..obs.improve import root
-    st = root() / "gap_fixes" / "status.json"
+    st = config.path("logging") / "gap_fixes" / "status.json"
     data = json.loads(st.read_text()) if st.exists() else {"state": "never run"}
     p = FIX_JOB["proc"]
     data["running"] = p is not None and p.poll() is None
