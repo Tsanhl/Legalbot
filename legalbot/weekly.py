@@ -390,7 +390,7 @@ def step_gaps(say) -> list[str]:
     added = len(re.findall(r"^- \*\*.+\*\* \(.*\) → ", text, re.M))
     manual = text.split("## Needs you", 1)[1] if "## Needs you" in text else ""
     return ["## Fill knowledge gaps", "", f"- {n} open item(s): {added} source(s) added, "
-            f"{len(re.findall(r'^- \*\*', manual, re.M))} need you", f"- report: [{rep.name}](../../gap_fixes/{rep.name})",
+            f"{len(re.findall(r'^- \*\*', manual, re.M))} need you", f"- report: [{rep.name}](../../../logging/gap_fixes/{rep.name})",
             "- restart the chat server to use the new sources", ""]
 
 

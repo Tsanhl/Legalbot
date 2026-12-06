@@ -16,6 +16,10 @@ weekly_workflow/*
 weekly_workflow/debug/*
 !weekly_workflow/debug/playbook.md
 
+# maintenance log (gap fixes + index updates): only its README is public
+logging/*
+!logging/README.md
+
 # --- private: personal data and your marked work ---
 kb/feedback/
 kb/questions/

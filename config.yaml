@@ -5,6 +5,7 @@ paths:
   indexes: data/indexes                    # generated, safe to delete + rebuild
   db: data/conversations.sqlite3           # conversation store
   workflow: weekly_workflow                # feedback, knowledge gaps, training runs, weekly runs (see its README)
+  logging: logging                         # LOG.md: every gap fix + index update (date | issue | fixed/unfixed) + gap_fixes/ reports
   debug: weekly_workflow/debug             # logs/ (one trace per answer) + issues/ + playbook.md
   eval: eval
 

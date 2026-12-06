@@ -12,7 +12,8 @@ How it works (and why it is safe):
   3. This script downloads each URL itself (legislation.gov.uk / Find Case Law XML, EUR-Lex HTML) and
      extracts the real text with the same extractors as the Law folder; files land in
      kb/topics/<topic>/raw/<case_law|legislation>/ with `original: 'downloaded: <url>'`.
-  4. Index rebuild (only new text is embedded); report in weekly_workflow/gap_fixes/<date>-<time>.md;
+  4. Index rebuild (only new text is embedded); report in logging/gap_fixes/<date>-<time>.md and one row
+     per authority in logging/LOG.md (fixed / unfixed);
      each gap item is marked `status: fixed`, `needs-manual` (with the reason) or `wontfix` (no specific
      authority to add), so no item is sent to Claude twice.
 """
@@ -32,7 +33,7 @@ from pathlib import Path
 import yaml
 
 from . import config
-from .obs import improve
+from .obs import improve, worklog
 
 OFFICIAL = ["legislation.gov.uk", "caselaw.nationalarchives.gov.uk", "eur-lex.europa.eu", "curia.europa.eu",
             "www.bailii.org", "www.gov.uk", "www.supremecourt.uk", "hudoc.echr.coe.int", "publications.europa.eu"]
@@ -41,7 +42,8 @@ MODEL = "opus"       # finds official sources and writes case notes
 MAX_NOTES = 12       # case notes written per run when no official copy can be downloaded
 BATCH = 20           # gap items per Claude request
 WF = config.path("workflow")
-STATUS = WF / "gap_fixes" / "status.json"
+GAP_DIR = config.path("logging") / "gap_fixes"
+STATUS = GAP_DIR / "status.json"
 
 
 def _status(**kw):
@@ -314,7 +316,7 @@ def run(dry: bool = False) -> Path:
     items = open_gaps()
     _status(state="running", step="asking Claude for official sources", items=len(items))
     stamp = dt.datetime.now().strftime("%Y-%m-%d-%H%M")
-    report = WF / "gap_fixes" / f"{stamp}.md"
+    report = GAP_DIR / f"{stamp}.md"
     L = [f"# Gap fix run {stamp}", "", f"{len(items)} open knowledge-gap items.", ""]
     if not items:
         L.append("Nothing to fix.")
@@ -326,6 +328,8 @@ def run(dry: bool = False) -> Path:
                 got = ask_claude(items[b: b + BATCH])
             except Exception as e:
                 L.append(f"- batch {b // BATCH + 1} failed: {str(e)[:200]}")
+                worklog.log("gaps", f"batch {b // BATCH + 1} ({len(items[b: b + BATCH])} gap items) not looked up", False,
+                            f"{str(e)[:200]} (report {stamp}.md)")
                 if "limit" in str(e).lower():
                     break
                 continue
@@ -371,6 +375,15 @@ def run(dry: bool = False) -> Path:
              ([f"- {f.get('authority')}" for f in held] or ["- none"])
         L += ["", "## Needs you (download in a browser and save it to the Law folder, or check)", ""] + \
              ([f"- **{f.get('authority')}**: {why}" + (f" — {f['url']}" if f.get('url') else "") for f, why in manual] or ["- none"])
+        rep = f"report {stamp}.md"
+        for fnd, o in added:
+            worklog.log("gaps", f"missing: {fnd['authority']}", True,
+                        f"{'case note written' if '/notes/' in str(o) else 'official text downloaded'}: {o.relative_to(ROOT)} ({rep})")
+        for fnd in held:
+            worklog.log("gaps", f"missing: {fnd.get('authority')}", True, f"already in the knowledge base; retrieval missed it ({rep})")
+        for fnd, why in manual:
+            worklog.log("gaps", f"missing: {fnd.get('authority')}", False,
+                        f"{why}" + (f" — {fnd['url']}" if fnd.get("url") else "") + f" ({rep})")
         by_item: dict[str, list] = {}
         for f, o in added:
             by_item.setdefault(f.get("item", ""), []).append(("added", f["authority"]))
@@ -386,11 +399,15 @@ def run(dry: bool = False) -> Path:
                 _mark(it["file"], "needs-manual", "\n".join(f"- {k}: {x}" for k, x in res))
             elif it["file"] in asked and not dry:
                 _mark(it["file"], "wontfix", "Claude found no specific case or Act to add for this item.")
+                worklog.log("gaps", f"gap item: {it.get('question', '')[:120] or it['file']}", False,
+                            f"no specific case or Act found to add; marked wontfix ({rep})")
         if added and not dry:
             _status(step="rebuilding index")
             from .retrieval.engine import RetrievalEngine
             RetrievalEngine().build()
             L += ["", "Index rebuilt. Restart the chat server (or it reloads on next start) to use the new sources."]
+    if not items:
+        worklog.log("gaps", "gap fix run", True, "no open knowledge-gap items")
     report.parent.mkdir(parents=True, exist_ok=True)
     report.write_text("\n".join(L) + "\n")
     improve.write_inbox()
